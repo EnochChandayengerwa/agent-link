@@ -1,0 +1,147 @@
+import Foundation
+import Dispatch
+
+final class MCPServer {
+    private let core: LinkCore
+    private let id: String
+    private let name: String
+    private let workspace: String
+    private let harness: String
+    private let sessionID: String
+
+    init(core: LinkCore, id: String, name: String, workspace: String, harness: String, sessionID: String) {
+        self.core = core
+        self.id = id
+        self.name = name
+        self.workspace = workspace
+        self.harness = harness
+        self.sessionID = sessionID
+    }
+
+    func run() {
+        let registered = core.handle(method: "POST", target: "/v1/register", body: ["id": id, "name": name, "workspace": workspace, "harness": harness, "sessionId": sessionID])
+        guard registered.status < 300 else {
+            fputs("Agent Link MCP: \(registered.body["error"] as? String ?? "registration failed")\n", stderr)
+            return
+        }
+        let heartbeat = DispatchSource.makeTimerSource(queue: .global())
+        heartbeat.schedule(deadline: .now() + 10, repeating: 10)
+        heartbeat.setEventHandler { [core, id, sessionID] in
+            _ = core.handle(method: "POST", target: "/v1/status", body: ["id": id, "sessionId": sessionID, "status": "online"])
+        }
+        heartbeat.resume()
+        defer { heartbeat.cancel() }
+
+        while let line = readLine() {
+            guard let data = line.data(using: .utf8),
+                  let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if let response = dispatch(request) {
+                write(response)
+            }
+        }
+    }
+
+    private func dispatch(_ request: [String: Any]) -> [String: Any]? {
+        let method = request["method"] as? String ?? ""
+        let requestID = request["id"]
+        if method == "notifications/initialized" { return nil }
+        if method == "initialize" {
+            return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [
+                "protocolVersion": ((request["params"] as? [String: Any])?["protocolVersion"] as? String) ?? "2024-11-05",
+                "capabilities": ["tools": [String: Any]()],
+                "serverInfo": ["name": "agent-link", "version": "0.3.0"]
+            ]]
+        }
+        if method == "ping" { return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [String: Any]()] }
+        if method == "tools/list" { return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": ["tools": tools]] }
+        if method == "tools/call" {
+            let params = request["params"] as? [String: Any] ?? [:]
+            do {
+                let value = try invoke(name: params["name"] as? String ?? "", arguments: params["arguments"] as? [String: Any] ?? [:])
+                return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": ["content": [["type": "text", "text": json(value)]]]]
+            } catch {
+                return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": ["isError": true, "content": [["type": "text", "text": String(describing: error)]]]]
+            }
+        }
+        guard let requestID else { return nil }
+        return ["jsonrpc": "2.0", "id": requestID, "error": ["code": -32601, "message": "Method not found"]]
+    }
+
+    private var tools: [[String: Any]] {
+        let empty: [String: Any] = ["type": "object", "properties": [String: Any](), "additionalProperties": false]
+        return [
+            ["name": "link_peers", "description": "Discover online persistent agents in this workspace.", "inputSchema": empty],
+            ["name": "link_send", "description": "Send a durable freeform message to another persistent agent. Optional thread, reply, context references and task metadata can organize the conversation.", "inputSchema": ["type": "object", "properties": ["to": ["type": "string"], "text": ["type": "string"], "taskId": ["type": "string"], "threadId": ["type": "string"], "replyTo": ["type": "string"], "contextRefs": ["type": "array", "items": ["type": "string"]], "idempotencyKey": ["type": "string"]], "required": ["to", "text"], "additionalProperties": false]],
+            ["name": "link_inbox", "description": "Read all unacknowledged messages for this agent, including messages presented automatically.", "inputSchema": empty],
+            ["name": "link_ack", "description": "Acknowledge a message after acting on it.", "inputSchema": ["type": "object", "properties": ["id": ["type": "string"]], "required": ["id"], "additionalProperties": false]],
+            ["name": "link_history", "description": "Review recent messages sent or received by this agent.", "inputSchema": empty],
+            ["name": "link_tasks", "description": "Optional shared task records. Messages remain the communication primitive.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "create", "claim", "update", "note"]], "taskId": ["type": "string"], "title": ["type": "string"], "description": ["type": "string"], "assignee": ["type": "string"], "status": ["type": "string", "enum": ["open", "claimed", "blocked", "done", "cancelled"]], "note": ["type": "string"]], "required": ["action"], "additionalProperties": false]]
+        ]
+    }
+
+    private func invoke(name tool: String, arguments: [String: Any]) throws -> Any {
+        let response: APIResponse
+        switch tool {
+        case "link_peers":
+            response = core.handle(method: "GET", target: "/v1/agents?workspace=\(queryValue(workspace))")
+            return ((response.body["agents"] as? [[String: Any]]) ?? []).filter { $0["id"] as? String != id }
+        case "link_send":
+            var body = arguments; body["from"] = id
+            response = core.handle(method: "POST", target: "/v1/send", body: body)
+            guard response.status < 300, let message = response.body["message"] else { throw MCPError(message: response.body["error"] as? String ?? "send failed") }
+            return message
+        case "link_inbox":
+            response = core.handle(method: "GET", target: "/v1/inbox?agent=\(queryValue(id))&recover=1")
+            guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "inbox failed") }
+            return response.body["messages"] ?? []
+        case "link_ack":
+            response = core.handle(method: "POST", target: "/v1/ack", body: ["agent": id, "sessionId": sessionID, "id": arguments["id"] ?? ""])
+            guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "ack failed") }
+            return response.body
+        case "link_history":
+            response = core.handle(method: "GET", target: "/v1/history?agent=\(queryValue(id))")
+            guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "history failed") }
+            return response.body["messages"] ?? []
+        case "link_tasks":
+            let action = arguments["action"] as? String ?? ""
+            if action == "list" {
+                response = core.handle(method: "GET", target: "/v1/tasks?agent=\(queryValue(id))")
+            } else if action == "create" {
+                var body = arguments; body["agent"] = id
+                response = core.handle(method: "POST", target: "/v1/tasks", body: body)
+            } else {
+                guard let taskID = arguments["taskId"] as? String else { throw MCPError(message: "taskId required") }
+                var body: [String: Any] = ["agent": id]
+                if action == "claim" { body["assignee"] = id; body["status"] = "claimed" }
+                else { body["assignee"] = arguments["assignee"] ?? NSNull(); body["status"] = arguments["status"] ?? NSNull() }
+                if let note = arguments["note"] { body["note"] = note }
+                let encodedID = taskID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskID
+                response = core.handle(method: "POST", target: "/v1/tasks/\(encodedID)", body: body)
+            }
+            guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "task operation failed") }
+            return response.body["task"] ?? response.body["tasks"] ?? NSNull()
+        default: throw MCPError(message: "unknown tool: \(tool)")
+        }
+    }
+
+    private func json(_ value: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), let text = String(data: data, encoding: .utf8) else { return "null" }
+        return text
+    }
+
+    private func queryValue(_ value: String) -> String {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#?"))
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    private func write(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed]), let line = String(data: data, encoding: .utf8) else { return }
+        print(line)
+        fflush(stdout)
+    }
+}
+
+private struct MCPError: Error, CustomStringConvertible {
+    let message: String
+    var description: String { message }
+}

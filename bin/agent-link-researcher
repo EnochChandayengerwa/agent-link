@@ -1,0 +1,6 @@
+#!/bin/zsh
+export AGENT_LINK_ID='researcher'
+export AGENT_LINK_NAME='Researcher'
+export AGENT_LINK_WORKSPACE='lab'
+project_dir="${0:A:h:h}"
+exec "$HOME/.local/bin/pi-local-small" --extension "$project_dir/pi-extension/index.ts" "$@"

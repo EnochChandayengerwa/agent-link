@@ -1,0 +1,6 @@
+#!/bin/zsh
+export AGENT_LINK_ID='inkling'
+export AGENT_LINK_NAME='Inkling · Pi'
+export AGENT_LINK_WORKSPACE='mixed'
+project_dir="${0:A:h:h}"
+exec "$HOME/.local/bin/pi-local-inkling" --extension "$project_dir/pi-extension/index.ts" "$@"
