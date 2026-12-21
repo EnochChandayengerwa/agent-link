@@ -43,6 +43,7 @@ function assert(condition, message) { if (!condition) throw Error(message); }
 try {
   const initialized = await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } });
   assert(initialized.result?.serverInfo?.name === 'agent-link', 'MCP initialize failed');
+  assert(initialized.result.instructions.includes('link_requests')&&initialized.result.instructions.includes('actual tool calls'),'startup operating contract missing');
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
   const tools = await request('tools/list');
   assert(tools.result.tools.some(item => item.name === 'link_send'), 'link_send tool missing');
@@ -53,6 +54,12 @@ try {
   const inbox = await tool('link_inbox');
   assert(inbox.length === 1 && inbox[0].id === sent.id && inbox[0].threadId === `thread-${nonce}`, 'MCP message round trip failed');
   await tool('link_ack', { id: sent.id });
+  const requestMessage = await tool('link_send',{to:id,text:'Return a draft',expectsReply:true});
+  let rejected=false;try{await tool('link_ack',{id:requestMessage.id})}catch{rejected=true}
+  assert(rejected,'MCP premature acknowledgement accepted');
+  await tool('link_send',{to:id,text:'Draft result',replyTo:requestMessage.id});
+  await tool('link_ack',{id:requestMessage.id});
+  const requests=await tool('link_requests');assert(requests.some(r=>r.id===requestMessage.id&&r.requestStatus==='answered'),'MCP request tool failed');
   const task = await tool('link_tasks', { action: 'create', title: 'Optional MCP task' });
   assert(task.status === 'open', 'MCP task tool failed');
   const listed = await tool('link_tasks', { action: 'list' });

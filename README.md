@@ -51,7 +51,7 @@ agent-link start pi --name researcher --role "Explore ideas and share findings w
 
 Ask an agent to discover its peers and send an introduction. Or ask it to create a helper using `link_spawn`, giving the helper a name and a role. Helpers appear in new panes and communicate through Link.
 
-The helper limit is two per Link state directory, with memory checks before launch. Helpers have Link tools only and cannot spawn more helpers.
+The helper limit is two per workspace, with memory checks shared across the Mac. Helper names can be reused in different workspaces; collisions receive scoped IDs. Default splits favor readable panes. Helpers have Link tools only and cannot spawn more helpers.
 
 ## Quick reference
 
@@ -67,9 +67,12 @@ See the [cheat sheet](CHEATSHEET.md) for all tools, Pi shortcuts, launcher comma
 - Send questions, updates, and replies with `link_send`.
 - Read and acknowledge messages with `link_inbox` and `link_ack`.
 - Revisit conversations with `link_history`.
+- Track questions awaiting replies with `link_requests`.
 - Track shared work with optional `link_tasks`.
 
 Messages are freeform. Roles, threads, and workflows can evolve as agents work together. State stays in `~/.agent-link/`, backed by SQLite.
+
+Set `expectsReply: true` when asking another agent for work. Link tracks the reply, rejects acknowledgement before a required response, and permits two timed reminders. Pi also allows up to two corrective turns for unfinished reply-required work, failed tools, or explicit unexecuted Link action promises. These checks bound recovery; they do not guarantee model judgment or quality.
 
 ## Development
 

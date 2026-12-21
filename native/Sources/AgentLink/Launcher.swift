@@ -61,13 +61,24 @@ final class Launcher {
             workspace = "herdr-" + space
         }
         workspace = workspace ?? "default"
-        let id = options["--name"] ?? environment["AGENT_LINK_ID"] ?? (kind + "-" + (terminal ?? String(getpid())))
+        var id = options["--name"] ?? environment["AGENT_LINK_ID"] ?? (kind + "-" + (terminal ?? String(getpid())))
         guard id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", options: .regularExpression) != nil else { throw StoreError(message: "Invalid agent name; use letters, numbers, dot, underscore or hyphen, max 64 characters") }
         guard let workspace, !workspace.isEmpty, workspace.count <= 100 else { throw StoreError(message: "Invalid workspace name") }
         let state = URL(fileURLWithPath: environment["AGENT_LINK_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-link").path).standardizedFileURL.path
         let socket = environment["AGENT_LINK_SOCKET"] ?? state + "/link.sock"
         try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
         _ = chmod(state,0o700)
+        let identities = try SQLiteStore(path:state + "/link.sqlite")
+        try identities.transaction {
+            let known = try identities.rows("SELECT workspace FROM agents WHERE id=?",[id]).first
+            if let previous = known?["workspace"] as? String, previous != workspace {
+                id = linkScopedID(id,workspace:workspace)
+                if let collision = try identities.rows("SELECT workspace FROM agents WHERE id=?",[id]).first,
+                   collision["workspace"] as? String != workspace { throw StoreError(message:"Scoped identity collision; choose another --name") }
+            }
+            try identities.execute("INSERT OR IGNORE INTO agents(id,name,harness,workspace,status,last_seen) VALUES(?,?,?,?,?,?)",[id,id,kind,workspace,"starting",Int64(Date().timeIntervalSince1970 * 1000)])
+        }
+        identities.close()
         let lock = open(state + "/launcher-" + id + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard lock >= 0 else { throw StoreError(message: "Cannot open identity lock") }
         defer { close(lock) }
@@ -78,6 +89,7 @@ final class Launcher {
         if terminal != nil { environment["AGENT_LINK_HERDR"] = "1" } else { environment.removeValue(forKey: "AGENT_LINK_HERDR") }
         try ensureService(state: state, socket: socket)
         log("\(id) · workspace \(workspace) · Link ready\(terminal == nil ? "" : " · helper spawning enabled")")
+        log("Tools: link_help · link_peers · link_send · link_inbox · link_ack · link_history · link_requests · link_tasks · link_spawn (Herdr). These are agent tools, not shell commands. Pi: /link. Terminal: agent-link cheatsheet.")
         // Caught signal handlers reset on exec, so the harness retains normal Ctrl+C.
         let oldINT = signal(SIGINT, { _ in })
         let oldTERM = signal(SIGTERM, { value in launcherSignal = value })
@@ -100,7 +112,7 @@ final class Launcher {
             var args = [kind == "claude" ? "--mcp-config" : "--additional-mcp-config", config]
             if kind == "claude" {
                 // A recognized fixed-arity option also terminates Claude's variadic --mcp-config.
-                args += ["--append-system-prompt","You are Link agent \(id) in workspace \(workspace). Use link_peers to discover teammates and link_send to communicate. Check link_inbox when asked. After acting on a received message, send any requested reply before link_ack. Queued does not mean completed."]
+                args += ["--append-system-prompt","Identity: \(id); workspace: \(workspace).\n" + linkOperatingContract]
             }
             if let model = options["--model"] { args += ["--model",model] }
             if let resume = options["--resume"] { args += ["--resume",resume] }
@@ -181,7 +193,23 @@ final class Launcher {
         let lock = open(state + "/service-start.lock",O_CREAT | O_RDWR | O_CLOEXEC,0o600)
         guard lock >= 0 else { throw StoreError(message: "Cannot open service-start lock") }; defer { close(lock) }
         guard flock(lock,LOCK_EX) == 0 else { throw StoreError(message: "Cannot lock service startup") }
-        if healthy(socket) { return }
+        if let existing = serviceHealth(socket) {
+            if (existing["features"] as? [String] ?? []).contains("reply-tracking") { return }
+            // Upgrade only a launcher-recorded process proven to own this exact socket.
+            let record = URL(fileURLWithPath:state + "/service.pid")
+            guard let text = try? String(contentsOf:record,encoding:.utf8), let pid = Int32(text.trimmingCharacters(in:.whitespacesAndNewlines)), pid > 1,
+                  let args = try? captured("/bin/ps",["-p",String(pid),"-o","command="]),
+                  String(decoding:args,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("/agent-link serve"),
+                  let owners = try? captured("/usr/sbin/lsof",["-a","-p",String(pid),"-U","-Fn"]),
+                  String(decoding:owners,as:UTF8.self).split(separator:"\n").contains(Substring("n" + socket)) else {
+                throw StoreError(message:"An older Link service owns this socket. Restart its agent-link serve process, then relaunch; do not delete workspaces or the database.")
+            }
+            log("Upgrading the launcher-managed Link service; mailboxes and agent terminals are preserved")
+            guard kill(pid,SIGTERM) == 0 else { throw StoreError(message:"Could not stop the old Link service") }
+            let deadline = Date().addingTimeInterval(3)
+            while kill(pid,0) == 0 && Date() < deadline { Thread.sleep(forTimeInterval:0.05) }
+            guard serviceHealth(socket) == nil else { throw StoreError(message:"Old Link service has not stopped; retry shortly") }
+        }
         let log = try logHandle(state + "/service.log"); defer { try? log.close() }
         let process = Process(); process.executableURL = URL(fileURLWithPath: executable); process.arguments = ["serve"]; process.environment = environment
         process.standardInput = FileHandle.nullDevice; process.standardOutput = log; process.standardError = log
@@ -197,9 +225,14 @@ final class Launcher {
         throw StoreError(message: "Could not start Link; inspect \(state)/service.log")
     }
 
-    private func healthy(_ socket: String) -> Bool {
-        guard let data = try? captured("/usr/bin/curl",["--silent","--fail","--max-time","1","--unix-socket",socket,"http://localhost/v1/health"],timeout: 2), let value = try? JSONSerialization.jsonObject(with: data) as? [String:Any] else { return false }
-        return value["ok"] as? Bool == true && value["version"] is String
+    private func serviceHealth(_ socket:String) -> [String:Any]? {
+        guard let data = try? captured("/usr/bin/curl",["--silent","--fail","--max-time","1","--unix-socket",socket,"http://localhost/v1/health"],timeout:2),
+              let value = try? JSONSerialization.jsonObject(with:data) as? [String:Any], value["ok"] as? Bool == true else { return nil }
+        return value
+    }
+
+    private func healthy(_ socket:String) -> Bool {
+        (serviceHealth(socket)?["features"] as? [String] ?? []).contains("reply-tracking")
     }
 
     private func piExtension() throws -> String {
@@ -244,7 +277,7 @@ final class Launcher {
             }
             throw StoreError(message: "Codex thread creation timed out")
         }
-        try send(["method":"initialize","id":0,"params":["clientInfo":["name":"agent_link_launcher","version":"0.7.0"]]])
+        try send(["method":"initialize","id":0,"params":["clientInfo":["name":"agent_link_launcher","version":"0.8.0"]]])
         _ = try receive(0); try send(["method":"initialized","params": [String:Any]()])
         var params: [String:Any] = ["cwd":cwd,"ephemeral":false,"config":config]
         if let model { params["model"] = model }

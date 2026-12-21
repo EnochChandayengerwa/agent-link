@@ -24,7 +24,7 @@ func usage() {
 let command = CommandLine.arguments.dropFirst().first ?? "serve"
 if command == "cheatsheet" { print(linkCommandReference); exit(0) }
 if command == "help" || command == "--help" || command == "-h" { usage(); exit(0) }
-if command == "version" || command == "--version" { print("agent-link 0.7.0"); exit(0) }
+if command == "version" || command == "--version" { print("agent-link 0.8.0"); exit(0) }
 if command == "start" || (command == "herdr" && CommandLine.arguments.dropFirst(2).first == "install-launchers") {
     do {
         if command == "start" { try Launcher().run(Array(CommandLine.arguments.dropFirst(2))) }

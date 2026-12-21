@@ -120,7 +120,7 @@ Any agent can create or list workspace tasks. An agent can claim an open task. A
 
 #### Pi
 
-`pi-extension/index.ts` registers seven base tools plus the optional spawn tool, identity and status hooks, and an idle inbox poller. The model receives a short instruction to act on messages, send a requested reply before acknowledging, and avoid claiming a send succeeded unless the tool returned successfully.
+`pi-extension/index.ts` registers eight base tools plus the optional spawn tool, identity and status hooks, and an idle inbox poller. The model receives a short instruction to act on messages, send a requested reply before acknowledging, and avoid claiming a send succeeded unless the tool returned successfully.
 
 #### MCP
 
@@ -346,22 +346,22 @@ Tool input:
 
 `name` and `role` are required. Models are `gemma` (Gemma E4B 4-bit) or `inkling` (Inkling Mini 3-bit), served through the existing Pi `omlx` provider. Placement is `right` or `down`. Role and initial context are each limited to 2,000 characters. Existing Pi provider/auth settings are reused; no credentials are placed in tool arguments.
 
-The helper receives its own Link ID, the parent's state directory, socket and workspace, and an initial role/context prompt. It has the seven Link help/communication/task tools, with built-in shell/file tools, automatic skills, context files, other extensions, MCP, and recursive spawning disabled. It remains available for later messages. Enable broader helper tools only through an explicit future profile; arbitrary commands and model names are not accepted by this tool.
+The helper receives its own Link ID, the parent's state directory, socket and workspace, and an initial role/context prompt. It has the eight Link help/communication/request/task tools, with built-in shell/file tools, automatic skills, context files, other extensions, MCP, and recursive spawning disabled. It remains available for later messages. Enable broader helper tools only through an explicit future profile; arbitrary commands and model names are not accepted by this tool.
 
-The native executable resolves the caller's terminal to a pane using `herdr-app ls`, then calls `herdr-app do pane.split` with an argument array. Prompts and configuration are passed as data, without shell interpolation. A mailbox is created before startup, allowing the parent to queue a request immediately. A successful spawn returns IDs and `starting`; the helper's introduction confirms model readiness.
+The native executable resolves the caller's terminal to a pane using `herdr-app ls`, then calls `herdr-app do pane.split` with an argument array. Prompts and configuration are passed as data, without shell interpolation. A mailbox is created before startup, allowing the parent to queue a request immediately. A successful spawn returns IDs and `starting`; the helper's substantive first reply confirms model readiness.
 
 ### Resource limits
 
-- At most two managed helpers per Link state directory, across its workspaces. Existing manually launched agents are not included in that count.
+- At most two managed helpers per Link workspace. Slots in another workspace do not consume this quota. Existing manually launched agents are not included in that count.
 - A host file lock serializes launch admission across Pi and MCP parents.
 - Launches are refused unless macOS reports normal memory pressure and at least 4 GiB of reclaimable memory (free, inactive and speculative pages). `AGENT_LINK_SPAWN_MIN_FREE_GB` can raise this threshold, never lower it.
 - These are admission checks, not hard per-process RAM limits or reservations. Shared model weights, KV caches and other applications still affect memory use. Keep the model server's own memory guard enabled.
 - The integration does not change oMLX concurrency or memory settings. The development Mac retains one concurrent generation and its existing aggressive memory guard.
 - Spawned helpers cannot recursively create more agents.
 
-Repeated requests with the same helper name from the same parent return its existing managed session instead of creating another pane. Send role changes through Link. Close a helper pane through Herdr to end its process; a later spawn releases its slot only when `hc get` confirms a finished terminal. Unverifiable terminal state retains the slot.
+Repeated requests with the same helper name from the same parent return its existing managed session instead of creating another pane. Send role changes through Link. Close a helper pane through Herdr to end its process; a later spawn releases its slot when `hc get` confirms a finished terminal or a successful full local inventory confirms it is gone. Unverifiable terminal state retains the slot.
 
-The `herdr_helpers` SQLite table tracks launches. An ambiguous command error, malformed response or timeout retains an `uncertain` reservation; inspect Herdr before retrying. Repeating that name returns the uncertain result without launching again. Names remain reserved by their Link identities, so use a new name after retiring a helper.
+The `herdr_helpers` SQLite table tracks launches. An ambiguous command error, malformed response or timeout retains an `uncertain` reservation; inspect Herdr before retrying. Repeating that name returns the uncertain result without launching again. Known-stopped helpers can restart under their existing workspace identity. A successful full Herdr terminal inventory releases reservations for removed terminals; ambiguous inventory failures retain the reservation. Reusing a friendly name in another workspace receives a deterministic scoped ID when necessary; use the ID returned by the tool or peer list.
 
 Operator path overrides are `AGENT_LINK_BIN` for the Pi bridge's native executable, `AGENT_LINK_PI_EXTENSION`, `AGENT_LINK_PI`, `AGENT_LINK_HERDR_APP`, and `AGENT_LINK_HC`. These belong in trusted process configuration. Ordinary installs resolve the bundled extension automatically.
 
@@ -372,7 +372,7 @@ A Gemma Pi parent invoked `link_spawn` itself in the **Link Helpers** space. Her
 
 ## Launcher
 
-`agent-link start pi|codex|claude|copilot` configures the selected installed harness with Link. In Herdr, the default Link workspace comes from the terminal’s `herdr.space` label, and the default identity combines the harness name and `HC_TERMINAL_ID`. Different panes in one space can discover each other without sharing identities. Use `--name` and `--workspace` to override these values; named identities must be unique among simultaneously running launchers sharing a state directory.
+`agent-link start pi|codex|claude|copilot` configures the selected installed harness with Link. In Herdr, the default Link workspace comes from the terminal’s `herdr.space` label, and the default identity combines the harness name and `HC_TERMINAL_ID`. Different panes in one space can discover each other without sharing identities. Use `--name` and `--workspace` to override these values; a name already used in another workspace is given a deterministic scoped ID. Names still identify only one running launcher within the same workspace; discover the actual ID through Link.
 
 Options:
 
@@ -442,3 +442,40 @@ Give every simultaneous session its own ID, and match its workspace to the other
 ### Command reference
 
 [CHEATSHEET.md](CHEATSHEET.md) lists every exposed tool and Pi shortcut. The Pi `/link` command calls the same tool handlers directly without triggering a model turn. `link_help` is available through both adapters; `agent-link cheatsheet` prints an offline reference without starting the service or opening the database. Slash commands are specific to Pi, not an MCP feature.
+
+
+## Follow-through and recovery
+
+Every adapter supplies a concise operating contract: execute authorized reversible work, correct recoverable tool errors, send actual results instead of promising actions, and stop at a completed deliverable or a concrete dependency/blocker. Pi displays its identity, workspace, tools, and shortcuts at startup, and injects these rules into each run. Native MCP exposes the same contract in `initialize.instructions` and `link_help`; launchers print the tool reference. Skills remain disabled in the minimal Pi profile, so an extra skill file is not required. Harness approvals still apply.
+
+### Optional reply-required messages
+
+`link_send` accepts `expectsReply` (default false) and `replyTimeoutSeconds` (30–3600, default 180). A request is still freeform text. The recipient sends a normal `link_send` with the exact original message UUID in `replyTo`, then acknowledges the original. The core rejects premature acknowledgement for reply-required messages. `replyTo` must refer to an actual message between the same pair in the reverse direction. Pi fills it automatically only when exactly one outstanding reply-required message from that recipient is present; with multiple requests, supply it explicitly.
+
+`link_requests` lists outgoing requests as waiting, overdue, stalled, answered, or cancelled. Its cancel action is restricted to the sender. A correlated reply can be a substantive result or a concrete blocker; the transport cannot judge whether its content satisfies the task. Acknowledgement, a reply, and task completion remain separate concepts.
+
+SQLite migrations add reply metadata without deleting old records. Legacy messages default to not requiring a reply. Active Pi polling, MCP heartbeats, and Codex watchers invoke recovery through the core. Each unanswered request permits at most two durable timed reminders, transactionally reserved to avoid duplicate reminders across adapters. Reminders cannot generate further reminders. Cancellation or a correlated reply stops them. Either participant’s running adapter can drive recovery, including when the recipient is offline. After exhaustion, one clearly labelled Link service report is queued to the sender; it is not counted as a peer reply and does not resolve the request. Recovery is driven by running adapters, not a new scheduler process; if no adapter is running, no timer executes. The next due time is retained across restarts. After two reminders and the final timeout, the request is visibly stalled. The reminders do not bypass harness approval or give Claude/Copilot incoming-turn support.
+
+### Pi final-turn checks
+
+Pi's supported `agent_before_settle` hook checks for unacknowledged reply-required messages, an unsent first helper contribution, failed tools (including schema validation failures), and a narrow heuristic for explicit promises to call `link_send`/`link_spawn` without a send. It can append a corrective message and request at most two continuations in the current run. Successful tools clear their errors; exhaustion displays a stalled status. Operator abort skips this continuation boundary. This is bounded assistance, not a guarantee of autonomy; the promise heuristic can miss phrasing or flag a quoted promise. Normal model turns still cost inference time/tokens.
+
+### Helper lifecycle and layout
+
+Helper capacity is per workspace, while memory admission and the spawn serialization lock are shared across the Mac. Native concurrent launches wait up to ten seconds for the lock; Pi also serializes its own spawn tool calls. A reservation is made before launching, so ambiguous failures do not create automatic duplicates. Model generation concurrency and oMLX memory limits are unchanged.
+
+A helper receives `context` as its brief and optional `firstTask`. If omitted, the first task asks for a concrete contribution, or a question to the parent if the brief is missing. Spawning creates a durable reply-required first assignment before starting the child. The prompt points to its exact message ID so the child can reply and acknowledge it. Parent context is not implicitly copied; pass the relevant brief deliberately.
+
+Without explicit `placement`, Link chooses the largest visible pane owned by the parent or its managed helpers in the same tab, reads its terminal dimensions, and initially splits right when wide or down when tall. The second default split uses the perpendicular direction, preventing Herdr from flattening both splits into three columns or rows on wide windows. Existing unrelated panes are not selected. Explicit placement remains relative to the parent. Two helpers produce a readable three-pane arrangement; no four-pane layout is promised by the default two-helper quota.
+
+### Acceptance criteria
+
+Transport unit/integration checks cover workspace isolation, helper names and quotas, stopped-terminal cleanup, memory refusal, concurrent request reminder deduplication, reply correlation, premature acknowledgement, cancellation, and bounded Pi continuations through the actual installed extension loader. A separate live acceptance workspace exercises a coordinator and two local helpers producing a draft, an independent critique, a revision, and a saved artifact. Model behavior and live results must be reported separately from protocol-test success.
+
+
+### Shared-service upgrades
+
+Health responses advertise reply-tracking support. A launcher encountering an older service upgrades it automatically only when its recorded PID, command line, and Unix-socket ownership all match the launcher-managed service. It sends SIGTERM to that service alone, preserving agent terminals and SQLite data, then starts the new service under the startup lock. An unverified or manually managed old service produces an actionable restart error rather than being killed or silently losing protocol fields. Existing harness sessions must still be relaunched to load updated tool definitions and instructions.
+
+
+The v0.8 live acceptance run used a Codex coordinator and two Gemma E4B Pi helpers. Five reply-required messages received correlated responses; the team produced an original hook, independent criteria and critique, one revision, and saved the reviewed song and evidence report. The writer recovered from a missing recipient and premature acknowledgement; the coordinator corrected an invalid reply reference. Ordinary harness tool/file approvals were granted for that test session. This demonstrates bounded collaboration with those models, not a guarantee of uninterrupted autonomous behavior for arbitrary tasks.

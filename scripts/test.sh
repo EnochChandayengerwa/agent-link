@@ -20,6 +20,7 @@ while [ ! -S "$socket_path" ]; do
   sleep 0.05
 done
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/core-smoke.mjs"
+AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/requests-smoke.mjs"
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/mcp-smoke.mjs" "$binary"
 cd "$project_dir"
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/pi-commands-smoke.mjs"

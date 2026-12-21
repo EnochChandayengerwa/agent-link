@@ -56,6 +56,13 @@ struct SQLiteStore {
         try ensureColumn("messages", "context_json", "TEXT NOT NULL DEFAULT '[]'")
         try ensureColumn("messages", "delivered_session", "TEXT")
         try ensureColumn("messages", "idempotency_key", "TEXT")
+        try ensureColumn("messages", "expects_reply", "INTEGER NOT NULL DEFAULT 0")
+        try ensureColumn("messages", "reply_due", "INTEGER")
+        try ensureColumn("messages", "reply_timeout", "INTEGER NOT NULL DEFAULT 180000")
+        try ensureColumn("messages", "reply_reminders", "INTEGER NOT NULL DEFAULT 0")
+        try ensureColumn("messages", "request_cancelled", "INTEGER NOT NULL DEFAULT 0")
+        try ensureColumn("messages", "reply_stall_reported", "INTEGER NOT NULL DEFAULT 0")
+        try ensureColumn("messages", "kind", "TEXT NOT NULL DEFAULT 'message'")
         try execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_idempotency_key ON messages(idempotency_key) WHERE idempotency_key IS NOT NULL")
     }
 

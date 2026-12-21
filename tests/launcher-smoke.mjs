@@ -1,5 +1,6 @@
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname,basename} from 'node:path';
 const binary=resolve(process.argv[2]),home=mkdtempSync(join(tmpdir(),'link-launch-'));
@@ -26,6 +27,10 @@ try{
  ok(existsSync(join(home,'service.pid')),'service was not started');
  const pid=readFileSync(join(home,'service.pid'),'utf8');
  const first=JSON.parse(readFileSync(log,'utf8').trim());ok(first.id==='alice'&&first.workspace==='studio','identity/workspace missing');ok(first.bin===binary,'launcher did not resolve its PATH executable');ok(first.args.includes('--extension')&&first.args.includes('--model'),'Pi configuration missing');ok(first.spawn===undefined,'Herdr spawning enabled outside Herdr');
+ const identityDB=new DatabaseSync(join(home,'link.sqlite'));
+ ok(identityDB.prepare('SELECT workspace FROM agents WHERE id=?').get('alice')?.workspace==='studio','launcher did not reserve workspace identity');identityDB.close();
+ r=run(['start','pi','--name','alice','--workspace','other-studio']);ok(r.status===0,r.stderr);
+ const scoped=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).at(-1);ok(scoped.id!=='alice'&&scoped.workspace==='other-studio','launcher names collided across workspaces');
  r=run(['start','codex','--name','leader','--workspace','studio']);ok(r.status===0,r.stderr);
  ok(readFileSync(join(home,'service.pid'),'utf8')===pid,'shared service was replaced');
  const rows=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
@@ -45,6 +50,16 @@ try{
    ok(!row.args.some(a=>a.includes('allow-all')||a.includes('dangerously')),'permission policies overridden');
    if(kind==='copilot')ok(cfg.tools.includes('*')&&row.args.includes('--interactive'),'Copilot configuration incomplete');
  }
+ const legacyHome=join(home,'legacy');mkdirSync(legacyHome);
+ const legacyScript=join(home,'legacy.mjs');writeFileSync(legacyScript,`import http from 'node:http';const s=http.createServer((q,r)=>{r.setHeader('content-type','application/json');r.end(JSON.stringify({ok:true,version:'0.7.0'}))});s.listen(process.argv[2],()=>console.log('ready'));`);
+ const legacy=spawn(process.execPath,[legacyScript,join(legacyHome,'link.sock')],{stdio:['ignore','pipe','pipe']});
+ try{
+   await new Promise((resolve,reject)=>{legacy.stdout.once('data',resolve);legacy.once('error',reject)});
+   writeFileSync(join(legacyHome,'service.pid'),String(legacy.pid));
+   const refused=spawnSync(binary,['start','pi','--name','probe'],{env:{...env,AGENT_LINK_HOME:legacyHome},encoding:'utf8',timeout:10000});
+   ok(refused.status!==0&&refused.stderr.includes('older Link service'),'unverified legacy service not refused');
+   process.kill(legacy.pid,0);
+ }finally{legacy.kill();await new Promise(resolve=>legacy.once('exit',resolve));}
  env.HERDR_APP_HOME=home;writeFileSync(join(home,'programs.json'),JSON.stringify({programs:{existing:{name:'keep me'}},other:true}));
  r=run(['herdr','install-launchers']);ok(r.status===0,r.stderr);const menu=JSON.parse(readFileSync(join(home,'programs.json'),'utf8'));ok(menu.programs.existing&&menu.other,'menu settings overwritten');ok(menu.programs['agent-link-codex'].run[2]==='codex','Codex menu entry missing');ok(menu.programs['agent-link-claude']&&menu.programs['agent-link-copilot'],'new harness menu entries missing');
  writeFileSync(join(home,'programs.json'),'[]');ok(run(['herdr','install-launchers']).status!==0,'invalid menu config accepted');

@@ -29,6 +29,7 @@ final class MCPServer {
         let heartbeat = DispatchSource.makeTimerSource(queue: .global())
         heartbeat.schedule(deadline: .now() + 10, repeating: 10)
         heartbeat.setEventHandler { [core, id, sessionID] in
+            _ = core.handle(method:"POST",target:"/v1/recover",body:["agent":id])
             _ = core.handle(method: "POST", target: "/v1/status", body: ["id": id, "sessionId": sessionID, "status": "online"])
         }
         heartbeat.resume()
@@ -51,8 +52,8 @@ final class MCPServer {
             return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [
                 "protocolVersion": ((request["params"] as? [String: Any])?["protocolVersion"] as? String) ?? "2024-11-05",
                 "capabilities": ["tools": [String: Any]()],
-                "instructions": "You are Link agent \(id) in workspace \(workspace). Discover peers with link_peers; communicate with link_send. After acting on a received message, send any requested reply before link_ack. A queued send does not mean the recipient completed it. MCP tools alone do not wake a sleeping client.",
-                "serverInfo": ["name": "agent-link", "version": "0.7.0"]
+                "instructions": "Identity: \(id); workspace: \(workspace).\n" + linkOperatingContract,
+                "serverInfo": ["name": "agent-link", "version": "0.8.0"]
             ]]
         }
         if method == "ping" { return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [String: Any]()] }
@@ -75,14 +76,15 @@ final class MCPServer {
         var result: [[String: Any]] = [
             ["name": "link_help", "description": "Show Agent Link command and tool reference.", "inputSchema": empty],
             ["name": "link_peers", "description": "Discover online persistent agents in this workspace.", "inputSchema": empty],
-            ["name": "link_send", "description": "Send a durable freeform message to another persistent agent. Optional thread, reply, context references and task metadata can organize the conversation.", "inputSchema": ["type": "object", "properties": ["to": ["type": "string"], "text": ["type": "string"], "taskId": ["type": "string"], "threadId": ["type": "string"], "replyTo": ["type": "string"], "contextRefs": ["type": "array", "items": ["type": "string"]], "idempotencyKey": ["type": "string"]], "required": ["to", "text"], "additionalProperties": false]],
+            ["name": "link_send", "description": "Send a durable freeform message to another persistent agent. Optional thread, reply, context references and task metadata can organize the conversation.", "inputSchema": ["type": "object", "properties": ["to": ["type": "string"], "text": ["type": "string"], "taskId": ["type": "string"], "threadId": ["type": "string"], "replyTo": ["type": "string", "description":"Exact ID of the incoming message you are replying to, not its replyTo field"], "contextRefs": ["type": "array", "items": ["type": "string"]], "idempotencyKey": ["type": "string"],"expectsReply":["type":"boolean","description":"True only for a question or new assignment needing a reply. Leave false/omit for results, acknowledgements, and FYI updates."],"replyTimeoutSeconds":["type":"integer","minimum":30,"maximum":3600]], "required": ["to", "text"], "additionalProperties": false]],
             ["name": "link_inbox", "description": "Read all unacknowledged messages for this agent, including messages presented automatically.", "inputSchema": empty],
-            ["name": "link_ack", "description": "Acknowledge a message after acting on it.", "inputSchema": ["type": "object", "properties": ["id": ["type": "string"]], "required": ["id"], "additionalProperties": false]],
+            ["name": "link_ack", "description": "Acknowledge after acting and sending a required reply; reply-required requests reject premature acknowledgement.", "inputSchema": ["type": "object", "properties": ["id": ["type": "string"]], "required": ["id"], "additionalProperties": false]],
+            ["name":"link_requests", "description":"List outgoing reply-required requests and their waiting/answered/overdue/stalled status, or cancel one. Acknowledgement alone is not a reply.", "inputSchema":["type":"object","properties":["action":["type":"string","enum":["list","cancel"]],"id":["type":"string"]],"additionalProperties":false]],
             ["name": "link_history", "description": "Review recent messages sent or received by this agent.", "inputSchema": empty],
             ["name": "link_tasks", "description": "Optional shared task records. Messages remain the communication primitive.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "create", "claim", "update", "note"]], "taskId": ["type": "string"], "title": ["type": "string"], "description": ["type": "string"], "assignee": ["type": "string"], "status": ["type": "string", "enum": ["open", "claimed", "blocked", "done", "cancelled"]], "note": ["type": "string"]], "required": ["action"], "additionalProperties": false]]
         ]
         if spawner != nil {
-            result.append(["name": "link_spawn", "description": "Create a persistent Pi helper in a new pane beside this Herdr session. Maximum two managed helpers; memory admission checks apply. Reusing the same name returns its existing helper. Helpers cannot spawn more helpers.", "inputSchema": ["type": "object", "properties": ["name": ["type": "string"], "role": ["type": "string", "maxLength": 2000], "context": ["type": "string", "maxLength": 2000], "model": ["type": "string", "enum": ["gemma", "inkling"]], "placement": ["type": "string", "enum": ["right", "down"]]], "required": ["name", "role"], "additionalProperties": false]])
+            result.append(["name": "link_spawn", "description": "Create a persistent Pi helper in a readable Herdr pane. Include a real brief in context and a firstTask producing a result now (not a greeting or a promise to wait). Maximum two managed helpers per workspace; memory admission checks apply. Reusing the same name returns its existing helper. Helpers cannot spawn more helpers.", "inputSchema": ["type": "object", "properties": ["name": ["type": "string"], "role": ["type": "string", "maxLength": 2000], "context": ["type": "string", "maxLength": 2000], "firstTask": ["type":"string","maxLength":2000], "model": ["type": "string", "enum": ["gemma", "inkling"]], "placement": ["type": "string", "enum": ["right", "down"]]], "required": ["name", "role"], "additionalProperties": false]])
         }
         return result
     }
@@ -90,7 +92,7 @@ final class MCPServer {
     private func invoke(name tool: String, arguments: [String: Any]) throws -> Any {
         let response: APIResponse
         switch tool {
-        case "link_help": return ["identity":id,"workspace":workspace,"reference":linkCommandReference]
+        case "link_help": return ["identity":id,"workspace":workspace,"reference":linkCommandReference,"operatingContract":linkOperatingContract]
         case "link_spawn":
             guard let spawner else { throw MCPError(message: "Herdr spawning is disabled") }
             return try spawner.spawn(arguments)
@@ -110,6 +112,10 @@ final class MCPServer {
             response = core.handle(method: "POST", target: "/v1/ack", body: ["agent": id, "sessionId": sessionID, "id": arguments["id"] ?? ""])
             guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "ack failed") }
             return response.body
+        case "link_requests":
+            response = core.handle(method:arguments["action"] as? String == "cancel" ? "POST" : "GET",target:arguments["action"] as? String == "cancel" ? "/v1/requests/cancel" : "/v1/requests?agent=\(queryValue(id))",body:["agent":id,"id":arguments["id"] ?? ""])
+            guard response.status < 300 else { throw MCPError(message:response.body["error"] as? String ?? "request query failed") }
+            return response.body["requests"] ?? response.body
         case "link_history":
             response = core.handle(method: "GET", target: "/v1/history?agent=\(queryValue(id))")
             guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "history failed") }
