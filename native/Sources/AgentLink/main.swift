@@ -19,7 +19,7 @@ func usage() {
 
 let command = CommandLine.arguments.dropFirst().first ?? "serve"
 if command == "help" || command == "--help" || command == "-h" { usage(); exit(0) }
-if command == "version" || command == "--version" { print("agent-link 0.4.0"); exit(0) }
+if command == "version" || command == "--version" { print("agent-link 0.4.1"); exit(0) }
 let mcpMode = command == "mcp" && CommandLine.arguments.dropFirst(2).first == "serve"
 let watchMode = command == "codex" && CommandLine.arguments.dropFirst(2).first == "watch"
 guard command == "serve" || mcpMode || watchMode else { fputs("Unknown command: \(CommandLine.arguments.dropFirst().joined(separator: " "))\n", stderr); usage(); exit(2) }

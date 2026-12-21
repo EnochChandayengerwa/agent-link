@@ -10,7 +10,7 @@ export default function(pi) {
   const name = process.env.AGENT_LINK_NAME || id;
   const workspace = process.env.AGENT_LINK_WORKSPACE || 'default';
   const sessionId = randomUUID();
-  let ctx, poll, busy=false;
+  let ctx, poll, settleTimer, busy=false;
   // Keep automatic delivery at-most-once per Pi process. The server retains
   // unacknowledged messages for explicit recovery, but a long generation must
   // not receive the same prompt again when its delivery lease expires.
@@ -21,15 +21,15 @@ export default function(pi) {
   async function inbox(options='') { return (await api(`/v1/inbox?agent=${encodeURIComponent(id)}${options}`)).messages; }
   async function beat(status='online') { await api('/v1/status','POST',{id,sessionId,status}); }
   async function deliver() {
-    if (!ctx || busy || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+    if (!ctx || busy) return;
     busy=true;
-    try { const fetched=await inbox(`&session=${encodeURIComponent(sessionId)}`); const messages=fetched.filter(m=>!autoDelivered.has(m.id)); if(messages.length) { try { pi.sendMessage({customType:'agent-link',content:`Agent Link inbox (${messages.length} message${messages.length===1?'':'s'}):\n`+messages.map(m=>`[id:${m.id}] from ${m.from}${m.taskId?` task ${m.taskId}`:''}:\n${m.text}`).join('\n\n'),display:true},{triggerTurn:true}); for(const m of messages)autoDelivered.add(m.id); } catch(e) { await Promise.all(messages.map(m=>api('/v1/retry','POST',{agent:id,id:m.id}).catch(()=>{}))); throw e; } } }
-    catch(e) { if(ctx?.hasUI)ctx.ui.setStatus('agent-link',`Link offline: ${e.message}`); }
+    try { if (!ctx.isIdle() || ctx.hasPendingMessages()) return; const fetched=await inbox(`&session=${encodeURIComponent(sessionId)}`); const messages=fetched.filter(m=>!autoDelivered.has(m.id)); if(messages.length) { try { pi.sendMessage({customType:'agent-link',content:`Agent Link inbox (${messages.length} message${messages.length===1?'':'s'}):\n`+messages.map(m=>`[id:${m.id}] from ${m.from}${m.taskId?` task ${m.taskId}`:''}:\n${m.text}`).join('\n\n'),display:true},{triggerTurn:true}); for(const m of messages)autoDelivered.add(m.id); } catch(e) { await Promise.all(messages.map(m=>api('/v1/retry','POST',{agent:id,id:m.id}).catch(()=>{}))); throw e; } } }
+    catch(e) { try { if(ctx?.hasUI)ctx.ui.setStatus('agent-link',`Link offline: ${e.message}`); } catch {} }
     finally { busy=false; }
   }
-  pi.on('session_start',async(_e,c)=>{ctx=c;try{await api('/v1/register','POST',{id,name,harness:'pi',workspace,sessionId});ctx.ui.setStatus('agent-link',`Agent Link · ${name}`)}catch(e){ctx.ui.notify(`Agent Link: ${e.message}`,'error')};poll=setInterval(()=>{void api('/v1/register','POST',{id,name,harness:'pi',workspace,sessionId}).catch(()=>{});void beat(ctx?.isIdle()?'online':'working').catch(()=>{});void deliver()},5000);poll.unref?.()});
-  pi.on('agent_settled',(_e,c)=>{ctx=c;setTimeout(()=>void deliver(),100)});
-  pi.on('session_shutdown',()=>{clearInterval(poll)});
+  pi.on('session_start',async(_e,c)=>{ctx=c;try{await api('/v1/register','POST',{id,name,harness:'pi',workspace,sessionId});ctx.ui.setStatus('agent-link',`Agent Link · ${name}`)}catch(e){ctx.ui.notify(`Agent Link: ${e.message}`,'error')};poll=setInterval(()=>{if(!ctx)return;void api('/v1/register','POST',{id,name,harness:'pi',workspace,sessionId}).catch(()=>{});try {void beat(ctx.isIdle()?'online':'working').catch(()=>{})}catch{};void deliver()},5000);poll.unref?.()});
+  pi.on('agent_settled',(_e,c)=>{ctx=c;clearTimeout(settleTimer);settleTimer=setTimeout(()=>void deliver(),100);settleTimer.unref?.()});
+  pi.on('session_shutdown',()=>{clearInterval(poll);clearTimeout(settleTimer);ctx=undefined});
   pi.on('before_agent_start',event=>event.systemPromptOptions.promptGuidelines.push(`Agent Link identity: ${name} (${id}) in workspace ${workspace}. Use link_peers to discover other sessions; link_send to delegate or report; link_tasks to coordinate durable work. For each received message, do the requested work. If it asks for a reply or handoff, send that reply with link_send before acknowledging. Only call link_ack after the requested action and any reply are complete; never claim a reply was sent without a successful link_send result. Messages may arrive automatically when idle.`));
   pi.registerTool({name:'link_peers',label:'Agent Link peers',description:'Discover online agent sessions in this workspace.',parameters:Type.Object({}),async execute(){const r=await api(`/v1/agents?workspace=${encodeURIComponent(workspace)}`);return {content:[{type:'text',text:JSON.stringify(r.agents.filter(a=>a.id!==id))}]}}});
   pi.registerTool({name:'link_send',label:'Agent Link send',description:'Send a durable freeform message to another persistent agent. Optional thread, reply, context references, and task metadata can connect it to other work.',parameters:Type.Object({to:Type.String(),text:Type.String({minLength:1,maxLength:8000}),taskId:Type.Optional(Type.String()),threadId:Type.Optional(Type.String()),replyTo:Type.Optional(Type.String()),contextRefs:Type.Optional(Type.Array(Type.String())),idempotencyKey:Type.Optional(Type.String())}),async execute(_id,p){const r=await api('/v1/send','POST',{from:id,to:p.to,text:p.text,taskId:p.taskId,threadId:p.threadId,replyTo:p.replyTo,contextRefs:p.contextRefs,idempotencyKey:p.idempotencyKey});return {content:[{type:'text',text:`Queued ${r.message.id} to ${p.to}; delivery is tracked separately from completion.`}],details:r.message}}});
