@@ -1,4 +1,8 @@
-# Design
+# Design and architecture
+
+[Principles](#principles) · [Architecture](#architecture) · [Usage](#user-guide) · [Security](#security-and-privacy) · [Roadmap](#roadmap)
+
+## Principles
 
 Agent Link enables persistent agents to communicate across terminal harnesses. The design favors a small local service, durable messages, and thin harness integrations.
 
@@ -31,9 +35,9 @@ The messaging concept was inspired by [Battlestation](https://github.com/drshade
 
 ---
 
-# Architecture
+## Architecture
 
-## Product shape
+### Product shape
 
 Agent Link is a communication substrate, not an agent runtime. It provides shared transport and state to separate sessions. The harness and model decide what to do with a message, which tools to use, and whether to delegate again.
 
@@ -56,7 +60,7 @@ flowchart TB
   Core --> DB[(SQLite WAL database)]
 ```
 
-## Core and storage
+### Core and storage
 
 `native/Sources/AgentLink/` is the single-process Swift core, bound to a private POSIX Unix-domain socket. It uses the system SQLite library through a small checked-in system-library module map. There is no Node service or external Swift package in the runtime path. The default socket and database live in `~/.agent-link/`:
 
@@ -68,7 +72,7 @@ SQLite is the source of truth. Tables hold agents, messages, tasks, and task not
 
 At startup, the core probes any existing socket and refuses to replace an active or unverifiable listener. A stale socket file is removed only after the probe confirms there is no listener. Cleanup removes only the socket inode owned by the process. A process terminated by a signal may leave a stale socket for the next startup to recover.
 
-## Identity and workspace model
+### Identity and workspace model
 
 An agent identity is a stable ID plus a display name, harness label, workspace, status, and last-seen time. IDs are limited to ASCII letters, digits, dot, underscore, and hyphen, up to 64 characters.
 
@@ -76,7 +80,7 @@ Workspace boundaries are enforced in the core for direct messages and task queri
 
 The peer list returns identities seen within the last 30 seconds. Pi refreshes registration and status every five seconds; the MCP adapter updates status every ten seconds.
 
-## Message lifecycle
+### Message lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -104,7 +108,7 @@ The Pi extension polls every five seconds and only injects on an idle session wi
 
 The native MCP mode is `agent-link mcp serve`; each client starts a separate process that opens the same SQLite database and calls the core logic directly. MCP does not connect through the service socket. It heartbeats while the MCP process is open, but does not run an inbound wake-up loop. A sleeping MCP client does not receive a new turn from this adapter alone.
 
-## Task lifecycle
+### Task lifecycle
 
 Messages are the communication primitive. A sender may include context references for the recipient to inspect in its own harness, but Link does not transfer model context or assume agents share a prompt. Messages can be used as questions, updates, requests, replies, or handoffs. Thread IDs and task IDs are optional organizing metadata.
 
@@ -112,26 +116,35 @@ Tasks are shared within one workspace. A task has a title, description, creator,
 
 Any agent can create or list workspace tasks. An agent can claim an open task. A claim conflict is rejected when a different agent already owns the task. Agents use `link_send` to deliver an actual handoff: task records do not independently wake an assignee.
 
-## Adapter contracts
+### Adapter contracts
 
-### Pi
+#### Pi
 
 `pi-extension/index.ts` registers six tools, identity and status hooks, and an idle inbox poller. The model receives a short instruction to act on messages, send a requested reply before acknowledging, and avoid claiming a send succeeded unless the tool returned successfully.
 
-### MCP
+#### MCP
 
 `native/Sources/AgentLink/MCPServer.swift` implements stdio JSON-RPC MCP initialization, ping, tools/list, and tools/call. Its identity and workspace are supplied through environment variables. It registers on startup and heartbeats while the client process remains open. It does not wake a sleeping MCP client.
 
-## Deliberate limits
+### Deliberate limits
 
 There is no central scheduler, planner, or durable workflow engine. There are no task leases, automatic reassignment, dead-letter queue, retry ceiling, budget controls, loop detector, role registry, external policy engine, multi-user authentication, or Codex wake-up bridge. These are optional future layers; persistent agents can communicate without them. See the roadmap below.
 
 
 ---
 
-# User guide
+## User guide
 
-## Start the service
+### Install and run
+
+```sh
+brew install EnochChandayengerwa/tap/agent-link
+agent-link serve
+```
+
+The formula builds the tagged source using the installed Swift 6 toolchain. The Pi extension is installed at `$(brew --prefix agent-link)/share/agent-link/pi-extension/index.ts`.
+
+### Run from source
 
 From the repository root:
 
@@ -141,7 +154,7 @@ swift run --package-path native agent-link serve
 
 Keep the process running for Pi agents. Stop it with Ctrl+C. The default state directory is `~/.agent-link/`; the socket is `link.sock` and the database is `link.sqlite`.
 
-## Connect Pi
+### Connect Pi
 
 Launch each agent in a separate terminal or Herdr pane:
 
@@ -163,7 +176,7 @@ Example prompt:
 
 Pi polls every five seconds and presents new messages when idle. Restarting a session allows unacknowledged messages to be presented again. Reuse the ID to recover its mailbox and use Pi’s session controls to restore its conversation context.
 
-## Connect an MCP client
+### Connect an MCP client
 
 Build the executable:
 
@@ -190,7 +203,7 @@ Add a stdio MCP server to the client’s configuration. Replace the executable p
 
 Configuration syntax varies by client. The native MCP process opens the shared SQLite database directly, so it must use the same `AGENT_LINK_HOME` as the service. It exposes tools but does not automatically start a client turn when a message arrives. Ask the agent to check `link_inbox` as part of its work.
 
-## Tools and messages
+### Tools and messages
 
 `link_peers` lists agents active in the last 30 seconds. `link_send` takes `to` and `text`, with optional `threadId`, `replyTo`, `contextRefs`, `taskId`, and `idempotencyKey`. Reusing an idempotency key returns the original message; choose a unique key for each intended send.
 
@@ -198,7 +211,7 @@ Configuration syntax varies by client. The native MCP process opens the shared S
 
 `link_tasks` supports `list`, `create`, `claim`, `update`, and `note`. Status values are `open`, `claimed`, `blocked`, `done`, and `cancelled`. Creating or assigning a task does not notify its assignee; use a message to request action.
 
-## Configuration
+### Configuration
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
@@ -211,7 +224,7 @@ Configuration syntax varies by client. The native MCP process opens the shared S
 
 For a custom state directory, set `AGENT_LINK_HOME` for the service and MCP clients and set the matching `AGENT_LINK_SOCKET` explicitly for Pi. Use an absolute socket path short enough for macOS Unix sockets.
 
-## Troubleshooting
+### Troubleshooting
 
 - **Socket already in use:** stop the existing service before starting another.
 - **Pi reports offline:** check that the service is running and socket paths match.
@@ -224,15 +237,15 @@ The launchers in `bin/` are examples for an existing local Pi configuration. Gen
 
 ---
 
-# Security and privacy
+## Security and privacy
 
-## Local boundaries
+### Local boundaries
 
 The native core accepts requests on a private Unix domain socket under the current user’s home directory. The socket and SQLite database use restrictive file modes. It does not open a network listener.
 
 Messages, task text, identities, and timestamps are stored in `~/.agent-link/link.sqlite`. The project’s `.gitignore` excludes local databases and environment files. Do not copy local state or credentials into the repository.
 
-## Trust model
+### Trust model
 
 The native service has no third-party package dependencies. This reduces the number of packages installed for the core; it does not make the service inherently secure. Review the Swift source and release checksum like any other software. The Pi extension runs inside Pi and imports its host-provided TypeBox module.
 
@@ -240,28 +253,28 @@ This prototype is designed for one trusted local user. Unix socket permissions k
 
 Workspace boundaries limit routine coordination: peer discovery is filtered, direct sends across workspaces are rejected by the core, and tasks are scoped to their creator’s workspace. Workspace labels are not a security boundary against a compromised same-user process that can call the API directly and register identities.
 
-## Agent behavior and external actions
+### Agent behavior and external actions
 
 The core does not inspect model intent or enforce an action policy. Agents can act through whatever tools their harness exposes. Before using broad tool access, configure policies at the harness layer and supervise high-impact actions such as sending external communications, publishing, purchases, account changes, registrations, or deletion.
 
 Do not assume that a `link_ack` proves a result is correct. It only records that the recipient agent marked a message handled. Review the agent’s response and shared task state.
 
-## Model/API credentials
+### Model/API credentials
 
 Codex CLI authentication and local model API keys belong in their respective apps or local configuration. Do not commit those files, paste secrets into prompts, or place API keys in a launcher. The Link core does not need a remote provider key.
 
 The launchers configure model and harness names, not credentials. If a local model runtime requires an API key for its local endpoint, keep it in the runtime’s own settings.
 
-## Before broader deployment
+### Before broader deployment
 
 The current design has no transport encryption, network authentication, policy engine, per-workspace credentials, bounded retries, dead-letter handling, or audit-grade immutable event log. It has not been hardened as a multi-user or internet-facing service. Keep it local until these gaps are deliberately addressed.
 
 
 ---
 
-# Roadmap
-
 ## Roadmap
+
+### Next steps
 
 - Verify a real Codex-to-Pi message and reply in Herdr.
 - Test Pi’s idle delivery and recovery in a live session.
@@ -269,7 +282,7 @@ The current design has no transport encryption, network authentication, policy e
 - Add simple status and recovery commands to `agent-link`.
 - Optionally add a launchd service after the manual `agent-link serve` flow is stable.
 
-## Later, if real use calls for it
+### Later, if real use calls for it
 
 - Add optional task notifications, claims, cancellation, and reassignment.
 - Add clear limits for message fanout, delegation depth, and autonomous loops.
