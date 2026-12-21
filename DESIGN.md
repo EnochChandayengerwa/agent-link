@@ -368,3 +368,33 @@ Operator path overrides are `AGENT_LINK_BIN` for the Pi bridge's native executab
 ### Live validation
 
 A Gemma Pi parent invoked `link_spawn` itself in the **Link Helpers** space. Herdr created a second visible pane in the same tab. The helper discovered its parent, introduced itself through Link, received a queued request, replied through Link, and acknowledged the request. The parent acknowledged both helper messages. The initial three messages and a follow-up question/reply were all acknowledged after one delivery each. Automated tests cover opt-in, pane targeting, memory admission, helper count, duplicate reuse, uncertain launches, name/model validation, and literal argument transport. The live test exercised the Pi parent path; MCP uses the same native spawner and has separate tool-discovery checks.
+
+
+## Launcher
+
+`agent-link start pi` and `agent-link start codex` configure the existing harnesses with Link. In Herdr, the default Link workspace comes from the terminal’s `herdr.space` label, and the default identity combines the harness name and `HC_TERMINAL_ID`. Different panes in one space can discover each other without sharing identities. Use `--name` and `--workspace` to override these values; named identities must be unique among simultaneously running launchers sharing a state directory.
+
+Options:
+
+```sh
+agent-link start pi --model gemma --name researcher --role "Research the brief"
+agent-link start pi --model inkling
+agent-link start codex --name coordinator
+agent-link start codex --name coordinator --resume <exact-thread-uuid>
+```
+
+Pi model aliases are `gemma` and `inkling`; Codex `--model` accepts a model available to the signed-in account. `--role` supplies the initial user prompt. Pass additional harness options after `--`. The Pi launcher keeps its standard file/shell tools, disables automatically discovered extensions, skills, prompt templates, MCP and context files for a predictable initial setup, and loads the Link extension explicitly. Spawned helpers retain the narrower Link-only profile. Settings and credentials still come from Pi’s existing configuration.
+
+The launcher uses the configured `AGENT_LINK_HOME` and `AGENT_LINK_SOCKET`, checks the socket health, and starts a shared service if needed. Service startup is serialized with a file lock; an active service is reused. Logs and the started process ID are stored as `service.log` and `service.pid` in the state directory. The service intentionally stays running when an agent exits. Subsequent launchers reconnect to it. This is local startup convenience, not a login/launchd service.
+
+For Codex, the launcher starts a temporary stdio app-server connection, calls `initialize`, `thread/start`, and `thread/name/set`, and closes that connection. Naming materializes the empty conversation so the CLI can resume it without an initialization model turn. The returned UUID is used for both the interactive `codex resume` and the native watcher. No session-file guessing or model-directed binding is involved. `--resume` skips thread creation and binds the watcher to the supplied UUID.
+
+Codex MCP gets the same Link identity, state directory and workspace, plus Herdr’s terminal ID when available. The launcher starts and monitors its watcher, writes watcher output to `codex-<identity>-watch.log`, and stops it when the interactive harness exits. It passes terminal foreground ownership to the interactive harness and restores it afterward. Existing sandbox and approval policies are preserved. Failed companion startup is reported instead of silently claiming wake-up is active.
+
+`AGENT_LINK_CODEX_BIN` may select a Codex executable; `AGENT_LINK_PI` selects Pi. These are operator settings, primarily useful for development. Outside Herdr the launcher uses workspace `default`, a process-based identity, and does not enable helper spawning.
+
+### Herdr menu entries
+
+Run `agent-link herdr install-launchers` once after installing the package. It adds three entries to `~/.config/herdr-app/programs.json` (or the selected `HERDR_APP_HOME`): Gemma Pi, Inkling Pi, and Codex, each invoking the installed launcher. Existing settings are preserved and a backup is saved before writing. Herdr applies the menu change live. The entries use the invoked executable path, so run this command through the stable Homebrew `agent-link` path rather than a temporary build path.
+
+The launcher was tested in a fresh Herdr space: it started Link automatically, configured Pi and Codex in the same workspace, delivered a Pi message to idle Codex through the automatic watcher, and exposed `link_spawn` with the correct parent pane. Codex created a visible Pi helper without manually configuring its terminal ID. Automated tests cover service startup/reuse, harness configuration, exact thread binding, watcher cleanup, TOML encoding, and menu preservation.

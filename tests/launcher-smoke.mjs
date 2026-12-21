@@ -1,0 +1,43 @@
+import {spawn,spawnSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve,dirname,basename} from 'node:path';
+const binary=resolve(process.argv[2]),home=mkdtempSync(join(tmpdir(),'link-launch-'));
+const log=join(home,'harness.jsonl'),fake=join(home,'harness'),thread='01010101-0101-4101-8101-010101010101';
+const env={...process.env,AGENT_LINK_HOME:home,AGENT_LINK_PI:fake,AGENT_LINK_CODEX_BIN:fake,AGENT_LINK_PI_EXTENSION:join(home,'extension.ts'),LAUNCHER_TEST_LOG:log};
+delete env.HC_TERMINAL_ID; delete env.AGENT_LINK_ID; delete env.AGENT_LINK_WORKSPACE;delete env.AGENT_LINK_SOCKET;
+const ok=(v,m)=>{if(!v)throw Error(m)};
+env.PATH=dirname(binary)+':'+env.PATH;
+const run=(args)=>spawnSync(basename(binary),args,{env,encoding:'utf8',timeout:35000});
+writeFileSync(join(home,'extension.ts'),'// fixture');
+writeFileSync(fake,`#!/bin/sh\nexec '${process.execPath}' '${join(home,'fake.mjs')}' "$@"\n`,{mode:0o700});
+writeFileSync(join(home,'fake.mjs'),`import fs from 'node:fs';import readline from 'node:readline';import {DatabaseSync} from 'node:sqlite';const args=process.argv.slice(2);const log=(data)=>fs.appendFileSync(process.env.LAUNCHER_TEST_LOG,JSON.stringify(data)+'\\n');
+if(args[0]==='app-server'){
+ const rl=readline.createInterface({input:process.stdin});rl.on('line',line=>{const r=JSON.parse(line);if(r.method==='initialize')console.log(JSON.stringify({id:r.id,result:{}}));if(r.method==='thread/name/set'){log({kind:'name',params:r.params});console.log(JSON.stringify({id:r.id,result:{}}));}if(r.method==='thread/start'){log({kind:'thread',params:r.params});console.log(JSON.stringify({id:r.id,result:{thread:{id:'${thread}'}}}));}});
+}else if(args[0]==='resume'){
+ log({kind:'resume',args,id:process.env.AGENT_LINK_ID});
+ const db=new DatabaseSync(process.env.AGENT_LINK_HOME+'/link.sqlite');db.prepare('INSERT INTO messages(id,from_id,to_id,text,created) VALUES(?,?,?,?,?)').run('launcher-message','fixture',process.env.AGENT_LINK_ID,'Wake up',Date.now());db.close();
+ setTimeout(()=>process.exit(0),3000);
+}else if(args[0]==='queue'){log({kind:'queue',args,parent:process.ppid});console.log('Queued message fixture');}
+else {log({kind:'pi',args,id:process.env.AGENT_LINK_ID,workspace:process.env.AGENT_LINK_WORKSPACE,bin:process.env.AGENT_LINK_BIN,spawn:process.env.AGENT_LINK_HERDR});}
+`);
+try{
+ let r=run(['start','pi','--name','alice','--workspace','studio']);ok(r.status===0,r.stderr);
+ ok(existsSync(join(home,'service.pid')),'service was not started');
+ const pid=readFileSync(join(home,'service.pid'),'utf8');
+ const first=JSON.parse(readFileSync(log,'utf8').trim());ok(first.id==='alice'&&first.workspace==='studio','identity/workspace missing');ok(first.bin===binary,'launcher did not resolve its PATH executable');ok(first.args.includes('--extension')&&first.args.includes('--model'),'Pi configuration missing');ok(first.spawn===undefined,'Herdr spawning enabled outside Herdr');
+ r=run(['start','codex','--name','leader','--workspace','studio']);ok(r.status===0,r.stderr);
+ ok(readFileSync(join(home,'service.pid'),'utf8')===pid,'shared service was replaced');
+ const rows=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
+ const start=rows.find(r=>r.kind==='thread');ok(start.params.ephemeral===false,'thread not persistent');
+ const resume=rows.find(r=>r.kind==='resume');ok(resume.args[1]===thread,'resumed wrong thread');ok(resume.args.some(a=>a.includes('"AGENT_LINK_ID"="leader"')),'MCP identity configuration missing');ok(!resume.args.some(a=>a.includes('\\/')),'TOML path escaping invalid');
+ const calls=rows.filter(r=>r.kind==='queue');ok(calls.length===1&&calls[0].args.includes(thread),'automatic watcher not attached to returned thread');
+ let running=true;try{process.kill(calls[0].parent,0)}catch{running=false}ok(!running,'watcher survived launcher exit');
+ env.HERDR_APP_HOME=home;writeFileSync(join(home,'programs.json'),JSON.stringify({programs:{existing:{name:'keep me'}},other:true}));
+ r=run(['herdr','install-launchers']);ok(r.status===0,r.stderr);const menu=JSON.parse(readFileSync(join(home,'programs.json'),'utf8'));ok(menu.programs.existing&&menu.other,'menu settings overwritten');ok(menu.programs['agent-link-codex'].run[2]==='codex','Codex menu entry missing');
+ writeFileSync(join(home,'programs.json'),'[]');ok(run(['herdr','install-launchers']).status!==0,'invalid menu config accepted');
+ console.log('PASS: launcher service startup/reuse, Pi configuration, exact Codex thread binding, automatic watcher lifecycle, TOML quoting, and Herdr menu preservation.');
+}finally{
+ if(existsSync(join(home,'service.pid'))){try{process.kill(Number(readFileSync(join(home,'service.pid'),'utf8')),'SIGTERM')}catch{}}
+ rmSync(home,{recursive:true,force:true});
+}

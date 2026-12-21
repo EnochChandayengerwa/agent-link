@@ -1,6 +1,2 @@
-#!/bin/zsh
-export AGENT_LINK_ID='critic'
-export AGENT_LINK_NAME='Critic'
-export AGENT_LINK_WORKSPACE='lab'
-project_dir="${0:A:h:h}"
-exec "$HOME/.local/bin/pi-local-small" --extension "$project_dir/pi-extension/index.ts" "$@"
+#!/bin/sh
+exec agent-link start pi --name critic --workspace lab --model gemma "$@"

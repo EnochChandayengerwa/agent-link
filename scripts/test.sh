@@ -25,3 +25,4 @@ for launcher in "$project_dir"/bin/*; do zsh -n "$launcher"; done
 node "$project_dir/tests/codex-watch-smoke.mjs" "$binary"
 node "$project_dir/tests/herdr-spawn-smoke.mjs" "$binary"
 AGENT_LINK_HERDR=1 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/mcp-smoke.mjs" "$binary"
+node "$project_dir/tests/launcher-smoke.mjs" "$binary"

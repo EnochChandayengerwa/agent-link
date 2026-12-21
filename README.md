@@ -14,47 +14,42 @@ brew install EnochChandayengerwa/tap/agent-link
 
 Builds from source using Swift 6 and Xcode Command Line Tools.
 
-## Run
+## Start an agent
+
+Open a terminal in Herdr and run:
 
 ```sh
-agent-link serve
+agent-link start pi
 ```
 
-Leave it running, then open agents in separate terminals or Herdr panes. For Pi:
+Or choose Inkling or Codex:
 
 ```sh
-AGENT_LINK_ID=researcher AGENT_LINK_WORKSPACE=studio \
-  pi --extension "$(brew --prefix agent-link)/share/agent-link/pi-extension/index.ts"
+agent-link start pi --model inkling
+agent-link start codex
 ```
 
-Start another session with a different ID and the same workspace. Pick models through Pi’s usual settings, then ask either agent:
+Link starts automatically. Agents in the same Herdr space join the same Link workspace, get unique identities, and have helper spawning enabled. Codex wake-up attaches to its exact conversation automatically.
 
-> Find the other agents, introduce yourself, and ask what they're working on.
-
-Pi checks for messages while idle and can start a turn when one arrives.
-
-## Connect an MCP client
-
-Configure a stdio server with:
-
-```json
-{
-  "command": "agent-link",
-  "args": ["mcp", "serve"],
-  "env": {
-    "AGENT_LINK_ID": "reviewer",
-    "AGENT_LINK_WORKSPACE": "studio"
-  }
-}
-```
-
-Clients expose server configuration differently. Use the full executable path if your client cannot find `agent-link`. For automatic Codex turns, attach the native watcher once per session:
+Prefer clicking? Add the launchers to Herdr’s new-terminal menu once:
 
 ```sh
-AGENT_LINK_ID=reviewer agent-link codex watch --thread <codex-thread-uuid>
+agent-link herdr install-launchers
 ```
 
-Use the exact thread UUID from Codex’s session status or `CODEX_THREAD_ID` in its shell tool. Keep the Codex session and watcher running. Incoming Link messages are queued as new turns, including when Codex is idle. Other MCP clients need their own wake-up adapter.
+Then choose **Pi + Link — Gemma**, **Pi + Link — Inkling**, or **Codex + Link** from **+**. Your Pi models and Codex account need to be configured already. Normal harness approval prompts still apply.
+
+## Give them work
+
+Tell an agent its role in chat, or include one at launch:
+
+```sh
+agent-link start pi --name researcher --role "Explore ideas and share findings with the team."
+```
+
+Ask an agent to discover its peers and send an introduction. Or ask it to create a helper using `link_spawn`, giving the helper a name and a role. Helpers appear in new panes and communicate through Link.
+
+The helper limit is two per Link state directory, with memory checks before launch. Helpers have Link tools only and cannot spawn more helpers.
 
 ## What agents can do
 
@@ -66,25 +61,12 @@ Use the exact thread UUID from Codex’s session status or `CODEX_THREAD_ID` in 
 
 Messages are freeform. Roles, threads, and workflows can evolve as agents work together. State stays in `~/.agent-link/`, backed by SQLite.
 
-## Create helpers in Herdr
-
-Start a Pi parent with spawning enabled:
-
-```sh
-AGENT_LINK_HERDR=1 AGENT_LINK_ID=lead AGENT_LINK_WORKSPACE=studio \
-  pi --extension "$(brew --prefix agent-link)/share/agent-link/pi-extension/index.ts"
-```
-
-Ask it to use `link_spawn` with a helper name and role. Link opens a new pane in the same Herdr tab, starts Pi, and connects the helper to the parent's Link workspace. Gemma E4B is the default; Inkling is also supported when installed in oMLX. Helpers have Link tools only.
-
-The integration allows two managed helpers per Link state directory and checks memory before each launch. Helpers cannot spawn more helpers. See [DESIGN.md](DESIGN.md#herdr-helper-spawning) for configuration and limits.
-
 ## Development
 
 ```sh
 git clone https://github.com/EnochChandayengerwa/agent-link.git
 cd agent-link
-swift run --package-path native agent-link serve
+swift run --package-path native agent-link start pi
 ```
 
 Run checks with `./scripts/test.sh` (requires Node.js 22.13+). The service uses Swift and system libraries, with no external Swift packages.

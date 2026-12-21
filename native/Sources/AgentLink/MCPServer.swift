@@ -51,7 +51,7 @@ final class MCPServer {
             return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [
                 "protocolVersion": ((request["params"] as? [String: Any])?["protocolVersion"] as? String) ?? "2024-11-05",
                 "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "agent-link", "version": "0.5.0"]
+                "serverInfo": ["name": "agent-link", "version": "0.6.0"]
             ]]
         }
         if method == "ping" { return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [String: Any]()] }

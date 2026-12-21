@@ -68,7 +68,7 @@ final class HerdrSpawner {
         let active = try store.rows("SELECT id FROM herdr_helpers WHERE state IN ('live','starting','uncertain')").count
         guard active < 2 else { throw StoreError(message: "Two-helper limit reached. Reuse a helper or close one before creating another") }
         try checkMemory()
-        let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.resolvingSymlinksInPath()
+        let executable = URL(fileURLWithPath: Launcher.executablePath()).resolvingSymlinksInPath()
         let installed = executable.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("share/agent-link/pi-extension/index.ts")
         var ancestor = executable.deletingLastPathComponent()
         var source = installed

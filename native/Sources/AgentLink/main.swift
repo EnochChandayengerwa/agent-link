@@ -5,6 +5,8 @@ func usage() {
     Agent Link native core
 
     Usage:
+      agent-link start pi|codex [--name ID] [--workspace NAME] [--model MODEL] [--role TEXT]
+      agent-link herdr install-launchers
       agent-link serve
       agent-link mcp serve
       agent-link codex watch --agent ID --thread UUID [--codex PATH] [--once]
@@ -20,7 +22,14 @@ func usage() {
 
 let command = CommandLine.arguments.dropFirst().first ?? "serve"
 if command == "help" || command == "--help" || command == "-h" { usage(); exit(0) }
-if command == "version" || command == "--version" { print("agent-link 0.5.0"); exit(0) }
+if command == "version" || command == "--version" { print("agent-link 0.6.0"); exit(0) }
+if command == "start" || (command == "herdr" && CommandLine.arguments.dropFirst(2).first == "install-launchers") {
+    do {
+        if command == "start" { try Launcher().run(Array(CommandLine.arguments.dropFirst(2))) }
+        else { try Launcher.installMenus() }
+        exit(0)
+    } catch { fputs("Agent Link: \(error)\n", stderr); exit(1) }
+}
 let mcpMode = command == "mcp" && CommandLine.arguments.dropFirst(2).first == "serve"
 let watchMode = command == "codex" && CommandLine.arguments.dropFirst(2).first == "watch"
 let spawnMode = command == "herdr" && CommandLine.arguments.dropFirst(2).first == "spawn"

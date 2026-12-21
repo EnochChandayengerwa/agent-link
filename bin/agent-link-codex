@@ -1,16 +1,2 @@
-#!/bin/zsh
-export AGENT_LINK_ID='codex'
-export AGENT_LINK_NAME='Codex · Web Research'
-export AGENT_LINK_WORKSPACE='mixed'
-export AGENT_LINK_HARNESS='codex-cli'
-project_dir="${0:A:h:h}"
-codex_model="${AGENT_LINK_CODEX_MODEL:-gpt-6-luna}"
-link_bin="${AGENT_LINK_BIN:-$project_dir/native/.build/release/agent-link}"
-if [[ ! -x "$link_bin" ]]; then
-  print -u2 "Agent Link binary is missing. Build it with: swift build --package-path \"$project_dir/native\" -c release"
-  exit 1
-fi
-exec codex --cd "$project_dir" --model "$codex_model" -c model_reasoning_effort=low -c web_search=cached \
-  -c "mcp_servers.agent-link.command=\"$link_bin\"" \
-  -c 'mcp_servers.agent-link.args=["mcp","serve"]' \
-  -c 'mcp_servers.agent-link.env={AGENT_LINK_ID="mixed-codex",AGENT_LINK_NAME="Codex Web Research",AGENT_LINK_WORKSPACE="mixed",AGENT_LINK_HARNESS="codex-cli"}' "$@"
+#!/bin/sh
+exec agent-link start codex --name codex --workspace mixed "$@"
