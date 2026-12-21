@@ -21,6 +21,8 @@ while [ ! -S "$socket_path" ]; do
 done
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/core-smoke.mjs"
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/mcp-smoke.mjs" "$binary"
+cd "$project_dir"
+AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/pi-commands-smoke.mjs"
 for launcher in "$project_dir"/bin/*; do zsh -n "$launcher"; done
 node "$project_dir/tests/codex-watch-smoke.mjs" "$binary"
 node "$project_dir/tests/herdr-spawn-smoke.mjs" "$binary"

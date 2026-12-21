@@ -51,7 +51,8 @@ final class MCPServer {
             return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [
                 "protocolVersion": ((request["params"] as? [String: Any])?["protocolVersion"] as? String) ?? "2024-11-05",
                 "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "agent-link", "version": "0.6.0"]
+                "instructions": "You are Link agent \(id) in workspace \(workspace). Discover peers with link_peers; communicate with link_send. After acting on a received message, send any requested reply before link_ack. A queued send does not mean the recipient completed it. MCP tools alone do not wake a sleeping client.",
+                "serverInfo": ["name": "agent-link", "version": "0.7.0"]
             ]]
         }
         if method == "ping" { return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [String: Any]()] }
@@ -72,6 +73,7 @@ final class MCPServer {
     private var tools: [[String: Any]] {
         let empty: [String: Any] = ["type": "object", "properties": [String: Any](), "additionalProperties": false]
         var result: [[String: Any]] = [
+            ["name": "link_help", "description": "Show Agent Link command and tool reference.", "inputSchema": empty],
             ["name": "link_peers", "description": "Discover online persistent agents in this workspace.", "inputSchema": empty],
             ["name": "link_send", "description": "Send a durable freeform message to another persistent agent. Optional thread, reply, context references and task metadata can organize the conversation.", "inputSchema": ["type": "object", "properties": ["to": ["type": "string"], "text": ["type": "string"], "taskId": ["type": "string"], "threadId": ["type": "string"], "replyTo": ["type": "string"], "contextRefs": ["type": "array", "items": ["type": "string"]], "idempotencyKey": ["type": "string"]], "required": ["to", "text"], "additionalProperties": false]],
             ["name": "link_inbox", "description": "Read all unacknowledged messages for this agent, including messages presented automatically.", "inputSchema": empty],
@@ -88,6 +90,7 @@ final class MCPServer {
     private func invoke(name tool: String, arguments: [String: Any]) throws -> Any {
         let response: APIResponse
         switch tool {
+        case "link_help": return ["identity":id,"workspace":workspace,"reference":linkCommandReference]
         case "link_spawn":
             guard let spawner else { throw MCPError(message: "Herdr spawning is disabled") }
             return try spawner.spawn(arguments)

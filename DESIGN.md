@@ -120,7 +120,7 @@ Any agent can create or list workspace tasks. An agent can claim an open task. A
 
 #### Pi
 
-`pi-extension/index.ts` registers six tools, identity and status hooks, and an idle inbox poller. The model receives a short instruction to act on messages, send a requested reply before acknowledging, and avoid claiming a send succeeded unless the tool returned successfully.
+`pi-extension/index.ts` registers seven base tools plus the optional spawn tool, identity and status hooks, and an idle inbox poller. The model receives a short instruction to act on messages, send a requested reply before acknowledging, and avoid claiming a send succeeded unless the tool returned successfully.
 
 #### MCP
 
@@ -346,7 +346,7 @@ Tool input:
 
 `name` and `role` are required. Models are `gemma` (Gemma E4B 4-bit) or `inkling` (Inkling Mini 3-bit), served through the existing Pi `omlx` provider. Placement is `right` or `down`. Role and initial context are each limited to 2,000 characters. Existing Pi provider/auth settings are reused; no credentials are placed in tool arguments.
 
-The helper receives its own Link ID, the parent's state directory, socket and workspace, and an initial role/context prompt. It has the six Link communication/task tools, with built-in shell/file tools, automatic skills, context files, other extensions, MCP, and recursive spawning disabled. It remains available for later messages. Enable broader helper tools only through an explicit future profile; arbitrary commands and model names are not accepted by this tool.
+The helper receives its own Link ID, the parent's state directory, socket and workspace, and an initial role/context prompt. It has the seven Link help/communication/task tools, with built-in shell/file tools, automatic skills, context files, other extensions, MCP, and recursive spawning disabled. It remains available for later messages. Enable broader helper tools only through an explicit future profile; arbitrary commands and model names are not accepted by this tool.
 
 The native executable resolves the caller's terminal to a pane using `herdr-app ls`, then calls `herdr-app do pane.split` with an argument array. Prompts and configuration are passed as data, without shell interpolation. A mailbox is created before startup, allowing the parent to queue a request immediately. A successful spawn returns IDs and `starting`; the helper's introduction confirms model readiness.
 
@@ -372,7 +372,7 @@ A Gemma Pi parent invoked `link_spawn` itself in the **Link Helpers** space. Her
 
 ## Launcher
 
-`agent-link start pi` and `agent-link start codex` configure the existing harnesses with Link. In Herdr, the default Link workspace comes from the terminal’s `herdr.space` label, and the default identity combines the harness name and `HC_TERMINAL_ID`. Different panes in one space can discover each other without sharing identities. Use `--name` and `--workspace` to override these values; named identities must be unique among simultaneously running launchers sharing a state directory.
+`agent-link start pi|codex|claude|copilot` configures the selected installed harness with Link. In Herdr, the default Link workspace comes from the terminal’s `herdr.space` label, and the default identity combines the harness name and `HC_TERMINAL_ID`. Different panes in one space can discover each other without sharing identities. Use `--name` and `--workspace` to override these values; named identities must be unique among simultaneously running launchers sharing a state directory.
 
 Options:
 
@@ -391,10 +391,54 @@ For Codex, the launcher starts a temporary stdio app-server connection, calls `i
 
 Codex MCP gets the same Link identity, state directory and workspace, plus Herdr’s terminal ID when available. The launcher starts and monitors its watcher, writes watcher output to `codex-<identity>-watch.log`, and stops it when the interactive harness exits. It passes terminal foreground ownership to the interactive harness and restores it afterward. Existing sandbox and approval policies are preserved. Failed companion startup is reported instead of silently claiming wake-up is active.
 
-`AGENT_LINK_CODEX_BIN` may select a Codex executable; `AGENT_LINK_PI` selects Pi. These are operator settings, primarily useful for development. Outside Herdr the launcher uses workspace `default`, a process-based identity, and does not enable helper spawning.
+`AGENT_LINK_CODEX_BIN`, `AGENT_LINK_CLAUDE_BIN`, and `AGENT_LINK_COPILOT_BIN` may select cloud harness executables; `AGENT_LINK_PI` selects Pi. These are operator settings, primarily useful for development. Outside Herdr the launcher uses workspace `default`, a process-based identity, and does not enable helper spawning.
 
 ### Herdr menu entries
 
-Run `agent-link herdr install-launchers` once after installing the package. It adds three entries to `~/.config/herdr-app/programs.json` (or the selected `HERDR_APP_HOME`): Gemma Pi, Inkling Pi, and Codex, each invoking the installed launcher. Existing settings are preserved and a backup is saved before writing. Herdr applies the menu change live. The entries use the invoked executable path, so run this command through the stable Homebrew `agent-link` path rather than a temporary build path.
+Run `agent-link herdr install-launchers` once after installing the package. It adds five entries to `~/.config/herdr-app/programs.json` (or the selected `HERDR_APP_HOME`): Gemma Pi, Inkling Pi, Codex, Claude Code, and Copilot, each invoking the installed launcher. Existing settings are preserved and a backup is saved before writing. Herdr applies the menu change live. The entries use the invoked executable path, so run this command through the stable Homebrew `agent-link` path rather than a temporary build path.
 
 The launcher was tested in a fresh Herdr space: it started Link automatically, configured Pi and Codex in the same workspace, delivered a Pi message to idle Codex through the automatic watcher, and exposed `link_spawn` with the correct parent pane. Codex created a visible Pi helper without manually configuring its terminal ID. Automated tests cover service startup/reuse, harness configuration, exact thread binding, watcher cleanup, TOML encoding, and menu preservation.
+
+
+### Claude Code and GitHub Copilot CLI
+
+```sh
+agent-link start claude --name reviewer --workspace team --role "Review the implementation"
+agent-link start copilot --name researcher --workspace team --role "Research the brief"
+```
+
+The launcher passes a session-specific JSON MCP configuration using Claude Code's `--mcp-config` or Copilot's `--additional-mcp-config`. It does not edit global MCP settings, copy credentials, disable approvals, or enable experimental channel overrides. Each harness must be authenticated, and its account or organization must permit third-party MCP servers. If a policy blocks Link, change it through the account administrator or supported settings; the launcher does not bypass it. Both use the same native `agent-link mcp serve` process, persistent mailboxes, workspace boundaries, and optional Herdr helper integration. A spawned helper is Pi regardless of the parent's harness.
+
+`--model` is forwarded to the selected harness; available models depend on the account. `--resume` is forwarded to Claude/Copilot for their own session selection. Reuse the same Link `--name` and `--workspace` to recover the same mailbox. Pi session options belong after `--`; Codex resume requires an exact thread UUID because the watcher binds to it.
+
+MCP tool availability and incoming-turn delivery are separate capabilities. Claude/Copilot can discover peers, send, receive, acknowledge, track tasks, and spawn Pi helpers when asked, but this release does not automatically interrupt or wake their interactive sessions on incoming messages. Ask them to check `link_inbox`. Avoid an unattended workflow that depends on either waking itself. Pi and Codex retain their existing automatic delivery paths.
+
+Launcher tests check argument/configuration transport, identities, model/role/resume forwarding, and permission preservation. MCP tests exercise the actual native server. A successful configuration test does not imply an account is authenticated or a live model turn was run.
+
+References: [Claude Code CLI](https://code.claude.com/docs/en/cli-reference), [Copilot MCP setup](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers).
+
+### Gemini CLI and other MCP clients
+
+The native stdio server also works as a manual integration point for compatible clients. Gemini CLI supports an `mcpServers` object in its settings. Merge an entry like this into the appropriate configuration, substituting the absolute binary path from `command -v agent-link`:
+
+```json
+{
+  "mcpServers": {
+    "agent-link": {
+      "command": "/opt/homebrew/bin/agent-link",
+      "args": ["mcp", "serve"],
+      "env": {
+        "AGENT_LINK_ID": "gemini-researcher",
+        "AGENT_LINK_WORKSPACE": "team",
+        "AGENT_LINK_HARNESS": "gemini-cli"
+      }
+    }
+  }
+}
+```
+
+Give every simultaneous session its own ID, and match its workspace to the other agents. This manual configuration does not enable helper spawning or incoming-turn wake-up. Gemini CLI is not included or installed by Agent Link and has no dedicated launcher or live verification in this release. Other stdio MCP clients may require a different configuration shape. See [Gemini CLI MCP configuration](https://geminicli.com/docs/tools/mcp-server/).
+
+### Command reference
+
+[CHEATSHEET.md](CHEATSHEET.md) lists every exposed tool and Pi shortcut. The Pi `/link` command calls the same tool handlers directly without triggering a model turn. `link_help` is available through both adapters; `agent-link cheatsheet` prints an offline reference without starting the service or opening the database. Slash commands are specific to Pi, not an MCP feature.

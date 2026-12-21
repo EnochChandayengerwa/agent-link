@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve,dirname,basename} from 'node:path';
 const binary=resolve(process.argv[2]),home=mkdtempSync(join(tmpdir(),'link-launch-'));
 const log=join(home,'harness.jsonl'),fake=join(home,'harness'),thread='01010101-0101-4101-8101-010101010101';
-const env={...process.env,AGENT_LINK_HOME:home,AGENT_LINK_PI:fake,AGENT_LINK_CODEX_BIN:fake,AGENT_LINK_PI_EXTENSION:join(home,'extension.ts'),LAUNCHER_TEST_LOG:log};
+const env={...process.env,AGENT_LINK_HOME:home,AGENT_LINK_PI:fake,AGENT_LINK_CODEX_BIN:fake,AGENT_LINK_CLAUDE_BIN:fake,AGENT_LINK_COPILOT_BIN:fake,AGENT_LINK_PI_EXTENSION:join(home,'extension.ts'),LAUNCHER_TEST_LOG:log};
 delete env.HC_TERMINAL_ID; delete env.AGENT_LINK_ID; delete env.AGENT_LINK_WORKSPACE;delete env.AGENT_LINK_SOCKET;
 const ok=(v,m)=>{if(!v)throw Error(m)};
 env.PATH=dirname(binary)+':'+env.PATH;
@@ -33,10 +33,22 @@ try{
  const resume=rows.find(r=>r.kind==='resume');ok(resume.args[1]===thread,'resumed wrong thread');ok(resume.args.some(a=>a.includes('"AGENT_LINK_ID"="leader"')),'MCP identity configuration missing');ok(!resume.args.some(a=>a.includes('\\/')),'TOML path escaping invalid');
  const calls=rows.filter(r=>r.kind==='queue');ok(calls.length===1&&calls[0].args.includes(thread),'automatic watcher not attached to returned thread');
  let running=true;try{process.kill(calls[0].parent,0)}catch{running=false}ok(!running,'watcher survived launcher exit');
+ for(const kind of ['claude','copilot']) {
+   const flag=kind==='claude'?'--mcp-config':'--additional-mcp-config';
+   r=run(['start',kind,'--name',kind+'-test','--workspace','studio','--model','test-model','--role','Introduce yourself','--resume','saved-session']);ok(r.status===0,r.stderr);
+   const row=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).at(-1);
+   const cfg=JSON.parse(row.args[row.args.indexOf(flag)+1]).mcpServers['agent-link'];
+   ok(cfg.command===binary && cfg.args.join(' ')==='mcp serve','wrong MCP executable');
+   ok(cfg.env.AGENT_LINK_ID===kind+'-test' && cfg.env.AGENT_LINK_WORKSPACE==='studio','wrong MCP identity');
+   ok(cfg.type===(kind==='claude'?'stdio':'local'),'wrong MCP transport');
+   ok(row.args.includes('test-model')&&row.args.includes('saved-session')&&row.args.includes('Introduce yourself'),'harness options lost');
+   ok(!row.args.some(a=>a.includes('allow-all')||a.includes('dangerously')),'permission policies overridden');
+   if(kind==='copilot')ok(cfg.tools.includes('*')&&row.args.includes('--interactive'),'Copilot configuration incomplete');
+ }
  env.HERDR_APP_HOME=home;writeFileSync(join(home,'programs.json'),JSON.stringify({programs:{existing:{name:'keep me'}},other:true}));
- r=run(['herdr','install-launchers']);ok(r.status===0,r.stderr);const menu=JSON.parse(readFileSync(join(home,'programs.json'),'utf8'));ok(menu.programs.existing&&menu.other,'menu settings overwritten');ok(menu.programs['agent-link-codex'].run[2]==='codex','Codex menu entry missing');
+ r=run(['herdr','install-launchers']);ok(r.status===0,r.stderr);const menu=JSON.parse(readFileSync(join(home,'programs.json'),'utf8'));ok(menu.programs.existing&&menu.other,'menu settings overwritten');ok(menu.programs['agent-link-codex'].run[2]==='codex','Codex menu entry missing');ok(menu.programs['agent-link-claude']&&menu.programs['agent-link-copilot'],'new harness menu entries missing');
  writeFileSync(join(home,'programs.json'),'[]');ok(run(['herdr','install-launchers']).status!==0,'invalid menu config accepted');
- console.log('PASS: launcher service startup/reuse, Pi configuration, exact Codex thread binding, automatic watcher lifecycle, TOML quoting, and Herdr menu preservation.');
+ console.log('PASS: launcher service startup/reuse, Pi/Claude/Copilot configuration, exact Codex thread binding, automatic watcher lifecycle, TOML quoting, and Herdr menu preservation.');
 }finally{
  if(existsSync(join(home,'service.pid'))){try{process.kill(Number(readFileSync(join(home,'service.pid'),'utf8')),'SIGTERM')}catch{}}
  rmSync(home,{recursive:true,force:true});

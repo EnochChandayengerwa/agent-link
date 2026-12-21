@@ -29,7 +29,7 @@ final class Launcher {
         guard root["programs"] == nil || root["programs"] is [String:Any] else { throw StoreError(message: "Herdr programs entry must be an object") }
         var programs = root["programs"] as? [String: Any] ?? [:]
         let binary = executablePath()
-        for (id,name,args) in [("agent-link-pi","Pi + Link — Gemma",["start","pi"]),("agent-link-inkling","Pi + Link — Inkling",["start","pi","--model","inkling"]),("agent-link-codex","Codex + Link",["start","codex"])] {
+        for (id,name,args) in [("agent-link-pi","Pi + Link — Gemma",["start","pi"]),("agent-link-inkling","Pi + Link — Inkling",["start","pi","--model","inkling"]),("agent-link-codex","Codex + Link",["start","codex"]),("agent-link-claude","Claude Code + Link",["start","claude"]),("agent-link-copilot","Copilot + Link",["start","copilot"])] {
             programs[id] = ["name": name, "run": [binary] + args, "tile": "#4285f4"]
         }
         root["programs"] = programs
@@ -38,11 +38,11 @@ final class Launcher {
             try FileManager.default.copyItem(at: file, to: backup)
         }
         try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted,.sortedKeys]).write(to: file, options: .atomic)
-        print("Added Pi + Link — Gemma, Pi + Link — Inkling, and Codex + Link to Herdr's new-terminal menu.")
+        print("Added Pi + Link — Gemma, Pi + Link — Inkling, Codex + Link, Claude Code + Link, and Copilot + Link to Herdr's new-terminal menu.")
     }
 
     func run(_ arguments: [String]) throws {
-        guard let kind = arguments.first, ["pi","codex"].contains(kind) else { throw StoreError(message: "Use agent-link start pi|codex [--name ID] [--workspace NAME] [--model MODEL] [--role TEXT] [--resume UUID] [-- harness options]") }
+        guard let kind = arguments.first, ["pi","codex","claude","copilot"].contains(kind) else { throw StoreError(message: "Use agent-link start pi|codex|claude|copilot [--name ID] [--workspace NAME] [--model MODEL] [--role TEXT] [--resume UUID] [-- harness options]") }
         var options: [String: String] = [:], extra: [String] = []
         var index = 1
         while index < arguments.count {
@@ -51,7 +51,7 @@ final class Launcher {
             guard ["--name","--workspace","--model","--role","--resume"].contains(arg), index+1 < arguments.count else { throw StoreError(message: "Unknown or incomplete launcher option: \(arg)") }
             options[arg] = arguments[index+1]; index += 2
         }
-        guard kind == "codex" || options["--resume"] == nil else { throw StoreError(message: "For Pi session controls, pass options after --") }
+        guard kind != "pi" || options["--resume"] == nil else { throw StoreError(message: "For Pi session controls, pass options after --") }
         let terminal = environment["HC_TERMINAL_ID"]
         var workspace = options["--workspace"] ?? environment["AGENT_LINK_WORKSPACE"]
         if workspace == nil, let terminal {
@@ -91,11 +91,27 @@ final class Launcher {
             let args = ["--provider","omlx","--model",modelID,"--thinking","off","--no-context-files","--no-skills","--no-prompt-templates","--no-extensions","--no-mcp","--extension",ext] + extra + (options["--role"].map { [$0] } ?? [])
             let child = try start(environment["AGENT_LINK_PI"] ?? "pi", args)
             try supervise(child)
+        } else if kind == "claude" || kind == "copilot" {
+            let harness = kind == "claude" ? "claude-code" : "copilot-cli"
+            let server: [String:Any] = ["type":kind == "claude" ? "stdio" : "local", "command":executable, "args":["mcp","serve"], "env":mcpEnvironment(state:state,socket:socket,id:id,workspace:workspace,harness:harness)]
+            var configured = server
+            if kind == "copilot" { configured["tools"] = ["*"] }
+            let config = json(["mcpServers":["agent-link":configured]])
+            var args = [kind == "claude" ? "--mcp-config" : "--additional-mcp-config", config]
+            if kind == "claude" {
+                // A recognized fixed-arity option also terminates Claude's variadic --mcp-config.
+                args += ["--append-system-prompt","You are Link agent \(id) in workspace \(workspace). Use link_peers to discover teammates and link_send to communicate. Check link_inbox when asked. After acting on a received message, send any requested reply before link_ack. Queued does not mean completed."]
+            }
+            if let model = options["--model"] { args += ["--model",model] }
+            if let resume = options["--resume"] { args += ["--resume",resume] }
+            args += extra
+            if let role = options["--role"] { args += kind == "claude" ? ["--",role] : ["--interactive",role] }
+            log("\(harness) · Link MCP configured · automatic inbox wake-up is not supported; ask the agent to check link_inbox")
+            let key = kind == "claude" ? "AGENT_LINK_CLAUDE_BIN" : "AGENT_LINK_COPILOT_BIN"
+            try supervise(start(environment[key] ?? kind,args))
         } else {
             let binary = environment["AGENT_LINK_CODEX_BIN"] ?? "codex"
-            var mcpEnv = ["AGENT_LINK_HOME":state,"AGENT_LINK_SOCKET":socket,"AGENT_LINK_ID":id,"AGENT_LINK_NAME":id,"AGENT_LINK_WORKSPACE":workspace,"AGENT_LINK_HARNESS":"codex-cli"]
-            if let terminal { mcpEnv["HC_TERMINAL_ID"] = terminal; mcpEnv["AGENT_LINK_HERDR"] = "1" }
-            for key in ["HERDR_APP_HOME","AGENT_LINK_PI_EXTENSION","AGENT_LINK_PI","AGENT_LINK_HC","AGENT_LINK_HERDR_APP","AGENT_LINK_SPAWN_MIN_FREE_GB"] { if let value = environment[key] { mcpEnv[key] = value } }
+            let mcpEnv = mcpEnvironment(state:state,socket:socket,id:id,workspace:workspace,harness:"codex-cli")
             let config: [String: Any] = ["mcp_servers.agent-link.command":executable,"mcp_servers.agent-link.args":["mcp","serve"],"mcp_servers.agent-link.env":mcpEnv]
             var flags: [String] = []
             for key in config.keys.sorted() { flags += ["-c",key + "=" + toml(config[key]!)] }
@@ -116,6 +132,13 @@ final class Launcher {
             log("Codex thread \(thread) · automatic wake-up attached")
             try supervise(child)
         }
+    }
+
+    private func mcpEnvironment(state:String,socket:String,id:String,workspace:String,harness:String) -> [String:String] {
+        var result = ["AGENT_LINK_HOME":state,"AGENT_LINK_SOCKET":socket,"AGENT_LINK_ID":id,"AGENT_LINK_NAME":id,"AGENT_LINK_WORKSPACE":workspace,"AGENT_LINK_HARNESS":harness]
+        if let terminal = environment["HC_TERMINAL_ID"] { result["HC_TERMINAL_ID"] = terminal; result["AGENT_LINK_HERDR"] = "1" }
+        for key in ["HERDR_APP_HOME","AGENT_LINK_PI_EXTENSION","AGENT_LINK_PI","AGENT_LINK_HC","AGENT_LINK_HERDR_APP","AGENT_LINK_SPAWN_MIN_FREE_GB"] { if let value = environment[key] { result[key] = value } }
+        return result
     }
 
     private func supervise(_ process: Process) throws {
@@ -221,7 +244,7 @@ final class Launcher {
             }
             throw StoreError(message: "Codex thread creation timed out")
         }
-        try send(["method":"initialize","id":0,"params":["clientInfo":["name":"agent_link_launcher","version":"0.6.0"]]])
+        try send(["method":"initialize","id":0,"params":["clientInfo":["name":"agent_link_launcher","version":"0.7.0"]]])
         _ = try receive(0); try send(["method":"initialized","params": [String:Any]()])
         var params: [String:Any] = ["cwd":cwd,"ephemeral":false,"config":config]
         if let model { params["model"] = model }

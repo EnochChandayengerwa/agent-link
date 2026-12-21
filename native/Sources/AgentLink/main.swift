@@ -5,13 +5,14 @@ func usage() {
     Agent Link native core
 
     Usage:
-      agent-link start pi|codex [--name ID] [--workspace NAME] [--model MODEL] [--role TEXT]
+      agent-link start pi|codex|claude|copilot [--name ID] [--workspace NAME] [--model MODEL] [--role TEXT]
       agent-link herdr install-launchers
       agent-link serve
       agent-link mcp serve
       agent-link codex watch --agent ID --thread UUID [--codex PATH] [--once]
       agent-link herdr spawn    # JSON request on stdin; opt-in integration
       agent-link version
+      agent-link cheatsheet
       agent-link help
 
     Environment:
@@ -21,8 +22,9 @@ func usage() {
 }
 
 let command = CommandLine.arguments.dropFirst().first ?? "serve"
+if command == "cheatsheet" { print(linkCommandReference); exit(0) }
 if command == "help" || command == "--help" || command == "-h" { usage(); exit(0) }
-if command == "version" || command == "--version" { print("agent-link 0.6.0"); exit(0) }
+if command == "version" || command == "--version" { print("agent-link 0.7.0"); exit(0) }
 if command == "start" || (command == "herdr" && CommandLine.arguments.dropFirst(2).first == "install-launchers") {
     do {
         if command == "start" { try Launcher().run(Array(CommandLine.arguments.dropFirst(2))) }

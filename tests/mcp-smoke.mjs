@@ -47,6 +47,8 @@ try {
   const tools = await request('tools/list');
   assert(tools.result.tools.some(item => item.name === 'link_send'), 'link_send tool missing');
   assert(tools.result.tools.some(item => item.name === 'link_spawn') === (process.env.AGENT_LINK_HERDR === '1'), 'spawn tool opt-in mismatch');
+  const help = await tool('link_help');
+  assert(help.identity === id && help.reference.includes('link_send'), 'tool reference missing');
   const sent = await tool('link_send', { to: id, text: 'MCP round trip', threadId: `thread-${nonce}`, contextRefs: ['file:brief'] });
   const inbox = await tool('link_inbox');
   assert(inbox.length === 1 && inbox[0].id === sent.id && inbox[0].threadId === `thread-${nonce}`, 'MCP message round trip failed');
