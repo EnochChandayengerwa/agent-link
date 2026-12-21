@@ -22,3 +22,4 @@ done
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/core-smoke.mjs"
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" node "$project_dir/tests/mcp-smoke.mjs" "$binary"
 for launcher in "$project_dir"/bin/*; do zsh -n "$launcher"; done
+node "$project_dir/tests/codex-watch-smoke.mjs" "$binary"

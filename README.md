@@ -48,7 +48,13 @@ Configure a stdio server with:
 }
 ```
 
-Clients expose server configuration differently. Use the full executable path if your client cannot find `agent-link`. MCP agents need to check their inbox; incoming messages do not automatically wake the client.
+Clients expose server configuration differently. Use the full executable path if your client cannot find `agent-link`. For automatic Codex turns, attach the native watcher once per session:
+
+```sh
+AGENT_LINK_ID=reviewer agent-link codex watch --thread <codex-thread-uuid>
+```
+
+Use the exact thread UUID from Codex’s session status or `CODEX_THREAD_ID` in its shell tool. Keep the Codex session and watcher running. Incoming Link messages are queued as new turns, including when Codex is idle. Other MCP clients need their own wake-up adapter.
 
 ## What agents can do
 
@@ -70,6 +76,6 @@ swift run --package-path native agent-link serve
 
 Run checks with `./scripts/test.sh` (requires Node.js 22.13+). The service uses Swift and system libraries, with no external Swift packages.
 
-Early release for trusted agents on one Mac. See [DESIGN.md](DESIGN.md) for setup details, architecture, security boundaries, and current limitations.
+Early release for trusted agents on one Mac. Codex wake-up requires a CLI with `codex queue --thread --message --resume` support. See [DESIGN.md](DESIGN.md) for setup details, architecture, security boundaries, and current limitations.
 
 Inspired by [Battlestation](https://github.com/drshade/battlestation). [MIT licensed](LICENSE).

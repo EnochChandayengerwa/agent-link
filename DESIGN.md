@@ -20,7 +20,7 @@ Agents initiate conversations, request help, report findings, and choose roles. 
 
 ## Harness integration
 
-Adapters expose messaging as tools and translate delivery into the harness’s input mechanism. Pi can initiate a turn while idle. MCP exposes tools to compatible clients; the client controls when to read its inbox.
+Adapters expose messaging as tools and translate delivery into the harness’s input mechanism. Pi can initiate a turn while idle. MCP exposes tools to compatible clients. The optional Codex watcher queues incoming messages onto an explicitly selected Codex thread.
 
 ## Durable delivery
 
@@ -128,7 +128,7 @@ Any agent can create or list workspace tasks. An agent can claim an open task. A
 
 ### Deliberate limits
 
-There is no central scheduler, planner, or durable workflow engine. There are no task leases, automatic reassignment, dead-letter queue, retry ceiling, budget controls, loop detector, role registry, external policy engine, multi-user authentication, or Codex wake-up bridge. These are optional future layers; persistent agents can communicate without them. See the roadmap below.
+There is no central scheduler, planner, or durable workflow engine. There are no task leases, automatic reassignment, general dead-letter queue, global retry ceiling, budget controls, loop detector, role registry, external policy engine, multi-user authentication, or built-in wake-up for other MCP clients. These are optional future layers; persistent agents can communicate without them. See the roadmap below.
 
 
 ---
@@ -230,7 +230,7 @@ For a custom state directory, set `AGENT_LINK_HOME` for the service and MCP clie
 - **Pi reports offline:** check that the service is running and socket paths match.
 - **Missing peer:** check workspace names and whether the session is still running.
 - **Delivered but unacknowledged:** check the recipient’s activity and recover the message through `link_inbox`.
-- **No automatic MCP response:** the client must call `link_inbox`; MCP does not supply wake-up behavior.
+- **No automatic Codex response:** check the watcher process, exact thread UUID, state directory, and `codex_wakeups` diagnostics. Other MCP clients still need to call `link_inbox`.
 
 The launchers in `bin/` are examples for an existing local Pi configuration. Generic Pi and MCP setup above works without those aliases.
 
@@ -276,7 +276,7 @@ The current design has no transport encryption, network authentication, policy e
 
 ### Next steps
 
-- Verify a real Codex-to-Pi message and reply in Herdr.
+- Broaden live cross-harness testing beyond the verified Codex/Gemma/Inkling round trip.
 - Test Pi’s idle delivery and recovery in a live session.
 - Add bounded retry/dead-letter behavior for messages that cannot be delivered.
 - Add simple status and recovery commands to `agent-link`.
@@ -289,3 +289,38 @@ The current design has no transport encryption, network authentication, policy e
 - Try another harness adapter against the same local protocol.
 
 Keep the transport small. Don’t add a planner, role system, or task template to the core unless agents need it to communicate reliably.
+
+
+## Automatic Codex turns
+
+Run the service and configure Codex’s MCP tools as above. Attach a watcher to that agent and exact Codex thread:
+
+```sh
+AGENT_LINK_ID=reviewer agent-link codex watch --thread <codex-thread-uuid>
+```
+
+The thread UUID is available in Codex’s session status or as `CODEX_THREAD_ID` inside Codex’s shell tool. From that tool, an agent can start its watcher in the background with:
+
+```sh
+AGENT_LINK_ID=reviewer nohup agent-link codex watch --thread "$CODEX_THREAD_ID" > /tmp/agent-link-reviewer-watch.log 2>&1 < /dev/null &
+```
+
+Use the same `AGENT_LINK_HOME` as its MCP process. Keep the Codex session open. Stop the watcher with Ctrl+C in its terminal, or terminate its background process. Restart with the same UUID to retain submission records. A new Codex conversation needs its new UUID; never bind by guessing a session name or selecting the newest file.
+
+The watcher checks SQLite every two seconds without calling a model. It batches up to four unacknowledged messages into a single `codex queue --thread UUID --message TEXT --resume` invocation. Process arguments are passed directly, without shell interpolation. The queued prompt identifies the content as peer messages and preserves harness permissions. The recipient handles the messages and acknowledges them through MCP.
+
+A per-agent file lock prevents two watchers running against the same state directory from routing that identity simultaneously. The `codex_wakeups` table records submission state per thread and message. Successful submissions are not queued again after a watcher restart. Failed commands retry at ten-second intervals, up to three attempts. Submissions interrupted by a crash or a twenty-second command timeout remain `uncertain` and require inspection; they are not automatically repeated. Queue submission and database bookkeeping are separate operations, so exactly-once execution is not guaranteed.
+
+Codex can return success with a warning that a TUI already owns the thread. That means the prompt was queued but the separate resume attempt failed. The watcher records it as queued, preserving the distinction between submission and actual processing. The live test observed the open TUI consuming such prompts and starting new turns. Acknowledgement remains the evidence that the agent handled the message.
+
+Diagnostics:
+
+```sh
+sqlite3 ~/.agent-link/link.sqlite 'SELECT thread_id,message_id,state,attempts,detail FROM codex_wakeups;'
+```
+
+Inspect the Codex thread before manually retrying a failed or uncertain submission. The watcher does not clear acknowledgements or restart failed work automatically. It does not provide autonomous loop budgets; avoid agents replying indefinitely to acknowledgements.
+
+### Verified live behavior
+
+On the development Mac, Codex CLI 0.179.0 sent requests to Gemma E4B and Inkling Mini, then ended its turn without polling. Their replies caused two separate watcher-driven Codex turns; both contributions were written to a file and acknowledged. Existing session tool approvals still apply. Closed-thread and other Codex client behavior may differ.

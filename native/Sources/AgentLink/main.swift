@@ -7,6 +7,7 @@ func usage() {
     Usage:
       agent-link serve
       agent-link mcp serve
+      agent-link codex watch --agent ID --thread UUID [--codex PATH] [--once]
       agent-link version
       agent-link help
 
@@ -18,9 +19,10 @@ func usage() {
 
 let command = CommandLine.arguments.dropFirst().first ?? "serve"
 if command == "help" || command == "--help" || command == "-h" { usage(); exit(0) }
-if command == "version" || command == "--version" { print("agent-link 0.3.0"); exit(0) }
+if command == "version" || command == "--version" { print("agent-link 0.4.0"); exit(0) }
 let mcpMode = command == "mcp" && CommandLine.arguments.dropFirst(2).first == "serve"
-guard command == "serve" || mcpMode else { fputs("Unknown command: \(CommandLine.arguments.dropFirst().joined(separator: " "))\n", stderr); usage(); exit(2) }
+let watchMode = command == "codex" && CommandLine.arguments.dropFirst(2).first == "watch"
+guard command == "serve" || mcpMode || watchMode else { fputs("Unknown command: \(CommandLine.arguments.dropFirst().joined(separator: " "))\n", stderr); usage(); exit(2) }
 
 let home = FileManager.default.homeDirectoryForCurrentUser
 let defaultDirectory = home.appendingPathComponent(".agent-link", isDirectory: true).path
@@ -33,7 +35,17 @@ do {
     let store = try SQLiteStore(path: databasePath)
     _ = chmod(databasePath, 0o600)
     let core = LinkCore(store: store)
-    if mcpMode {
+    if watchMode {
+        let arguments = Array(CommandLine.arguments.dropFirst(3))
+        func option(_ name: String) -> String? {
+            guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
+            return arguments[index + 1]
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let agent = option("--agent") ?? environment["AGENT_LINK_ID"] ?? ""
+        let thread = option("--thread") ?? environment["CODEX_THREAD_ID"] ?? ""
+        try CodexWatcher(store: store, agent: agent, thread: thread, executable: option("--codex") ?? "codex").run(stateDirectory: stateDirectory, once: arguments.contains("--once"))
+    } else if mcpMode {
         let environment = ProcessInfo.processInfo.environment
         guard let id = environment["AGENT_LINK_ID"], !id.isEmpty else { throw RequestError(description: "Set AGENT_LINK_ID before starting the Link MCP server") }
         let name = environment["AGENT_LINK_NAME"] ?? id
