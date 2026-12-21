@@ -7,9 +7,11 @@ final class MCPServer {
     private let name: String
     private let workspace: String
     private let harness: String
+    private let spawner: HerdrSpawner?
     private let sessionID: String
 
-    init(core: LinkCore, id: String, name: String, workspace: String, harness: String, sessionID: String) {
+    init(core: LinkCore, id: String, name: String, workspace: String, harness: String, sessionID: String, spawner: HerdrSpawner? = nil) {
+        self.spawner = spawner
         self.core = core
         self.id = id
         self.name = name
@@ -49,7 +51,7 @@ final class MCPServer {
             return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [
                 "protocolVersion": ((request["params"] as? [String: Any])?["protocolVersion"] as? String) ?? "2024-11-05",
                 "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "agent-link", "version": "0.4.1"]
+                "serverInfo": ["name": "agent-link", "version": "0.5.0"]
             ]]
         }
         if method == "ping" { return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [String: Any]()] }
@@ -69,7 +71,7 @@ final class MCPServer {
 
     private var tools: [[String: Any]] {
         let empty: [String: Any] = ["type": "object", "properties": [String: Any](), "additionalProperties": false]
-        return [
+        var result: [[String: Any]] = [
             ["name": "link_peers", "description": "Discover online persistent agents in this workspace.", "inputSchema": empty],
             ["name": "link_send", "description": "Send a durable freeform message to another persistent agent. Optional thread, reply, context references and task metadata can organize the conversation.", "inputSchema": ["type": "object", "properties": ["to": ["type": "string"], "text": ["type": "string"], "taskId": ["type": "string"], "threadId": ["type": "string"], "replyTo": ["type": "string"], "contextRefs": ["type": "array", "items": ["type": "string"]], "idempotencyKey": ["type": "string"]], "required": ["to", "text"], "additionalProperties": false]],
             ["name": "link_inbox", "description": "Read all unacknowledged messages for this agent, including messages presented automatically.", "inputSchema": empty],
@@ -77,11 +79,18 @@ final class MCPServer {
             ["name": "link_history", "description": "Review recent messages sent or received by this agent.", "inputSchema": empty],
             ["name": "link_tasks", "description": "Optional shared task records. Messages remain the communication primitive.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "create", "claim", "update", "note"]], "taskId": ["type": "string"], "title": ["type": "string"], "description": ["type": "string"], "assignee": ["type": "string"], "status": ["type": "string", "enum": ["open", "claimed", "blocked", "done", "cancelled"]], "note": ["type": "string"]], "required": ["action"], "additionalProperties": false]]
         ]
+        if spawner != nil {
+            result.append(["name": "link_spawn", "description": "Create a persistent Pi helper in a new pane beside this Herdr session. Maximum two managed helpers; memory admission checks apply. Reusing the same name returns its existing helper. Helpers cannot spawn more helpers.", "inputSchema": ["type": "object", "properties": ["name": ["type": "string"], "role": ["type": "string", "maxLength": 2000], "context": ["type": "string", "maxLength": 2000], "model": ["type": "string", "enum": ["gemma", "inkling"]], "placement": ["type": "string", "enum": ["right", "down"]]], "required": ["name", "role"], "additionalProperties": false]])
+        }
+        return result
     }
 
     private func invoke(name tool: String, arguments: [String: Any]) throws -> Any {
         let response: APIResponse
         switch tool {
+        case "link_spawn":
+            guard let spawner else { throw MCPError(message: "Herdr spawning is disabled") }
+            return try spawner.spawn(arguments)
         case "link_peers":
             response = core.handle(method: "GET", target: "/v1/agents?workspace=\(queryValue(workspace))")
             return ((response.body["agents"] as? [[String: Any]]) ?? []).filter { $0["id"] as? String != id }

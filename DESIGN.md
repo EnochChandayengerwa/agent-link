@@ -324,3 +324,47 @@ Inspect the Codex thread before manually retrying a failed or uncertain submissi
 ### Verified live behavior
 
 On the development Mac, Codex CLI 0.179.0 sent requests to Gemma E4B and Inkling Mini, then ended its turn without polling. Their replies caused two separate watcher-driven Codex turns; both contributions were written to a file and acknowledged. Existing session tool approvals still apply. Closed-thread and other Codex client behavior may differ.
+
+
+## Herdr helper spawning
+
+The optional `link_spawn` tool creates a persistent local Pi agent in a visible pane in the parent's current Herdr tab. It is available to Pi and MCP parents that start with `AGENT_LINK_HERDR=1`. Herdr app 0.1.21 was used for the live test; its `herdr-app` and `hc` commands must be on PATH. This adapter uses the native Herdr app interface, not the separate Herdr TUI CLI.
+
+The parent must have a registered `AGENT_LINK_ID`, its workspace, and `HC_TERMINAL_ID` supplied by Herdr. For Codex MCP configuration, forward `HC_TERMINAL_ID` through the server's `env_vars` allowlist and set the Link identity, workspace and opt-in flag in its `env`. A parent outside Herdr, or without a visible local pane, gets an error; the integration never guesses the focused pane.
+
+Tool input:
+
+```json
+{
+  "name": "research-helper",
+  "role": "Explore assumptions and report findings to the parent",
+  "context": "We are considering reusable packaging",
+  "model": "gemma",
+  "placement": "right"
+}
+```
+
+`name` and `role` are required. Models are `gemma` (Gemma E4B 4-bit) or `inkling` (Inkling Mini 3-bit), served through the existing Pi `omlx` provider. Placement is `right` or `down`. Role and initial context are each limited to 2,000 characters. Existing Pi provider/auth settings are reused; no credentials are placed in tool arguments.
+
+The helper receives its own Link ID, the parent's state directory, socket and workspace, and an initial role/context prompt. It has the six Link communication/task tools, with built-in shell/file tools, automatic skills, context files, other extensions, MCP, and recursive spawning disabled. It remains available for later messages. Enable broader helper tools only through an explicit future profile; arbitrary commands and model names are not accepted by this tool.
+
+The native executable resolves the caller's terminal to a pane using `herdr-app ls`, then calls `herdr-app do pane.split` with an argument array. Prompts and configuration are passed as data, without shell interpolation. A mailbox is created before startup, allowing the parent to queue a request immediately. A successful spawn returns IDs and `starting`; the helper's introduction confirms model readiness.
+
+### Resource limits
+
+- At most two managed helpers per Link state directory, across its workspaces. Existing manually launched agents are not included in that count.
+- A host file lock serializes launch admission across Pi and MCP parents.
+- Launches are refused unless macOS reports normal memory pressure and at least 4 GiB of reclaimable memory (free, inactive and speculative pages). `AGENT_LINK_SPAWN_MIN_FREE_GB` can raise this threshold, never lower it.
+- These are admission checks, not hard per-process RAM limits or reservations. Shared model weights, KV caches and other applications still affect memory use. Keep the model server's own memory guard enabled.
+- The integration does not change oMLX concurrency or memory settings. The development Mac retains one concurrent generation and its existing aggressive memory guard.
+- Spawned helpers cannot recursively create more agents.
+
+Repeated requests with the same helper name from the same parent return its existing managed session instead of creating another pane. Send role changes through Link. Close a helper pane through Herdr to end its process; a later spawn releases its slot only when `hc get` confirms a finished terminal. Unverifiable terminal state retains the slot.
+
+The `herdr_helpers` SQLite table tracks launches. An ambiguous command error, malformed response or timeout retains an `uncertain` reservation; inspect Herdr before retrying. Repeating that name returns the uncertain result without launching again. Names remain reserved by their Link identities, so use a new name after retiring a helper.
+
+Operator path overrides are `AGENT_LINK_BIN` for the Pi bridge's native executable, `AGENT_LINK_PI_EXTENSION`, `AGENT_LINK_PI`, `AGENT_LINK_HERDR_APP`, and `AGENT_LINK_HC`. These belong in trusted process configuration. Ordinary installs resolve the bundled extension automatically.
+
+### Live validation
+
+A Gemma Pi parent invoked `link_spawn` itself in the **Link Helpers** space. Herdr created a second visible pane in the same tab. The helper discovered its parent, introduced itself through Link, received a queued request, replied through Link, and acknowledged the request. The parent acknowledged both helper messages. The initial three messages and a follow-up question/reply were all acknowledged after one delivery each. Automated tests cover opt-in, pane targeting, memory admission, helper count, duplicate reuse, uncertain launches, name/model validation, and literal argument transport. The live test exercised the Pi parent path; MCP uses the same native spawner and has separate tool-discovery checks.

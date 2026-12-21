@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
 
 export default function(pi) {
   const socket = process.env.AGENT_LINK_SOCKET || path.join(os.homedir(), '.agent-link', 'link.sock');
@@ -31,6 +32,15 @@ export default function(pi) {
   pi.on('agent_settled',(_e,c)=>{ctx=c;clearTimeout(settleTimer);settleTimer=setTimeout(()=>void deliver(),100);settleTimer.unref?.()});
   pi.on('session_shutdown',()=>{clearInterval(poll);clearTimeout(settleTimer);ctx=undefined});
   pi.on('before_agent_start',event=>event.systemPromptOptions.promptGuidelines.push(`Agent Link identity: ${name} (${id}) in workspace ${workspace}. Use link_peers to discover other sessions; link_send to delegate or report; link_tasks to coordinate durable work. For each received message, do the requested work. If it asks for a reply or handoff, send that reply with link_send before acknowledging. Only call link_ack after the requested action and any reply are complete; never claim a reply was sent without a successful link_send result. Messages may arrive automatically when idle.`));
+  if (process.env.AGENT_LINK_HERDR === '1') {
+    pi.registerTool({name:'link_spawn',label:'Link spawn helper',description:'Create a persistent Pi helper in a new pane beside this Herdr session. Two managed helpers maximum, with memory admission checks. Reuse an existing name to avoid duplicates. Helpers cannot spawn helpers.',parameters:Type.Object({name:Type.String({pattern:'^[a-z][a-z0-9_-]{0,31}$'}),role:Type.String({minLength:1,maxLength:2000}),context:Type.Optional(Type.String({maxLength:2000})),model:Type.Optional(Type.Union([Type.Literal('gemma'),Type.Literal('inkling')])),placement:Type.Optional(Type.Union([Type.Literal('right'),Type.Literal('down')]))}),async execute(_call,p){
+      const result=await new Promise((resolve,reject)=>{
+        const child=execFile('/usr/bin/env',[process.env.AGENT_LINK_BIN||'agent-link','herdr','spawn'],{env:{...process.env,AGENT_LINK_ID:id,AGENT_LINK_WORKSPACE:workspace},timeout:30000,maxBuffer:64000},(error,stdout,stderr)=>{if(error)reject(Error(stderr.trim()||error.message));else {try{resolve(JSON.parse(stdout))}catch(e){reject(e)}}});
+        child.stdin.end(JSON.stringify(p));
+      });
+      return {content:[{type:'text',text:JSON.stringify(result)}],details:result};
+    }});
+  }
   pi.registerTool({name:'link_peers',label:'Agent Link peers',description:'Discover online agent sessions in this workspace.',parameters:Type.Object({}),async execute(){const r=await api(`/v1/agents?workspace=${encodeURIComponent(workspace)}`);return {content:[{type:'text',text:JSON.stringify(r.agents.filter(a=>a.id!==id))}]}}});
   pi.registerTool({name:'link_send',label:'Agent Link send',description:'Send a durable freeform message to another persistent agent. Optional thread, reply, context references, and task metadata can connect it to other work.',parameters:Type.Object({to:Type.String(),text:Type.String({minLength:1,maxLength:8000}),taskId:Type.Optional(Type.String()),threadId:Type.Optional(Type.String()),replyTo:Type.Optional(Type.String()),contextRefs:Type.Optional(Type.Array(Type.String())),idempotencyKey:Type.Optional(Type.String())}),async execute(_id,p){const r=await api('/v1/send','POST',{from:id,to:p.to,text:p.text,taskId:p.taskId,threadId:p.threadId,replyTo:p.replyTo,contextRefs:p.contextRefs,idempotencyKey:p.idempotencyKey});return {content:[{type:'text',text:`Queued ${r.message.id} to ${p.to}; delivery is tracked separately from completion.`}],details:r.message}}});
   pi.registerTool({name:'link_inbox',label:'Agent Link inbox',description:'Read unacknowledged messages addressed to this agent, including messages already presented in the current turn.',parameters:Type.Object({}),async execute(){const ms=await inbox('&recover=1');return {content:[{type:'text',text:ms.length?JSON.stringify(ms):'No unacknowledged messages.'}],details:{count:ms.length}}}});

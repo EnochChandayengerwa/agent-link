@@ -66,6 +66,19 @@ Use the exact thread UUID from Codex’s session status or `CODEX_THREAD_ID` in 
 
 Messages are freeform. Roles, threads, and workflows can evolve as agents work together. State stays in `~/.agent-link/`, backed by SQLite.
 
+## Create helpers in Herdr
+
+Start a Pi parent with spawning enabled:
+
+```sh
+AGENT_LINK_HERDR=1 AGENT_LINK_ID=lead AGENT_LINK_WORKSPACE=studio \
+  pi --extension "$(brew --prefix agent-link)/share/agent-link/pi-extension/index.ts"
+```
+
+Ask it to use `link_spawn` with a helper name and role. Link opens a new pane in the same Herdr tab, starts Pi, and connects the helper to the parent's Link workspace. Gemma E4B is the default; Inkling is also supported when installed in oMLX. Helpers have Link tools only.
+
+The integration allows two managed helpers per Link state directory and checks memory before each launch. Helpers cannot spawn more helpers. See [DESIGN.md](DESIGN.md#herdr-helper-spawning) for configuration and limits.
+
 ## Development
 
 ```sh

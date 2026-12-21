@@ -8,6 +8,7 @@ func usage() {
       agent-link serve
       agent-link mcp serve
       agent-link codex watch --agent ID --thread UUID [--codex PATH] [--once]
+      agent-link herdr spawn    # JSON request on stdin; opt-in integration
       agent-link version
       agent-link help
 
@@ -19,10 +20,11 @@ func usage() {
 
 let command = CommandLine.arguments.dropFirst().first ?? "serve"
 if command == "help" || command == "--help" || command == "-h" { usage(); exit(0) }
-if command == "version" || command == "--version" { print("agent-link 0.4.1"); exit(0) }
+if command == "version" || command == "--version" { print("agent-link 0.5.0"); exit(0) }
 let mcpMode = command == "mcp" && CommandLine.arguments.dropFirst(2).first == "serve"
 let watchMode = command == "codex" && CommandLine.arguments.dropFirst(2).first == "watch"
-guard command == "serve" || mcpMode || watchMode else { fputs("Unknown command: \(CommandLine.arguments.dropFirst().joined(separator: " "))\n", stderr); usage(); exit(2) }
+let spawnMode = command == "herdr" && CommandLine.arguments.dropFirst(2).first == "spawn"
+guard command == "serve" || mcpMode || watchMode || spawnMode else { fputs("Unknown command: \(CommandLine.arguments.dropFirst().joined(separator: " "))\n", stderr); usage(); exit(2) }
 
 let home = FileManager.default.homeDirectoryForCurrentUser
 let defaultDirectory = home.appendingPathComponent(".agent-link", isDirectory: true).path
@@ -35,7 +37,12 @@ do {
     let store = try SQLiteStore(path: databasePath)
     _ = chmod(databasePath, 0o600)
     let core = LinkCore(store: store)
-    if watchMode {
+    if spawnMode {
+        let data = try FileHandle.standardInput.read(upToCount: 16_001) ?? Data()
+        guard data.count <= 16_000, let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw StoreError(message: "Expected a JSON object on stdin, max 16000 bytes") }
+        let result = try HerdrSpawner(store: store).spawn(request)
+        print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
+    } else if watchMode {
         let arguments = Array(CommandLine.arguments.dropFirst(3))
         func option(_ name: String) -> String? {
             guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
@@ -52,7 +59,7 @@ do {
         let workspace = environment["AGENT_LINK_WORKSPACE"] ?? "default"
         let harness = environment["AGENT_LINK_HARNESS"] ?? "mcp"
         let sessionID = environment["AGENT_LINK_SESSION_ID"] ?? UUID().uuidString.lowercased()
-        MCPServer(core: core, id: id, name: name, workspace: workspace, harness: harness, sessionID: sessionID).run()
+        MCPServer(core: core, id: id, name: name, workspace: workspace, harness: harness, sessionID: sessionID, spawner: environment["AGENT_LINK_HERDR"] == "1" ? HerdrSpawner(store: store) : nil).run()
     } else {
         try HTTPServer(socketPath: socketPath, core: core).run()
     }
