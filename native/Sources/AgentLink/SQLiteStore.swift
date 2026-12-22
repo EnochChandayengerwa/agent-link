@@ -21,6 +21,7 @@ struct SQLiteStore {
         db = handle
         sqlite3_busy_timeout(handle, 5000)
         try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        try transaction {
         try execute("""
         CREATE TABLE IF NOT EXISTS agents (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, harness TEXT NOT NULL,
@@ -49,6 +50,7 @@ struct SQLiteStore {
         """)
         // Upgrade the on-disk V1 schema in place. The wire contract stays
         // compatible while new session and message metadata remain optional.
+        try ensureColumn("agents", "role", "TEXT NOT NULL DEFAULT ''")
         try ensureColumn("agents", "session_id", "TEXT NOT NULL DEFAULT ''")
         try ensureColumn("agents", "capabilities_json", "TEXT NOT NULL DEFAULT '[]'")
         try ensureColumn("messages", "thread_id", "TEXT")
@@ -63,7 +65,9 @@ struct SQLiteStore {
         try ensureColumn("messages", "request_cancelled", "INTEGER NOT NULL DEFAULT 0")
         try ensureColumn("messages", "reply_stall_reported", "INTEGER NOT NULL DEFAULT 0")
         try ensureColumn("messages", "kind", "TEXT NOT NULL DEFAULT 'message'")
+        try ensureColumn("messages", "request_id", "TEXT")
         try execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_idempotency_key ON messages(idempotency_key) WHERE idempotency_key IS NOT NULL")
+        }
     }
 
     func close() { lock.lock(); defer { lock.unlock() }; sqlite3_close(db) }

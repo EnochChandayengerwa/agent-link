@@ -37,8 +37,8 @@ try {
  start({systemPromptOptions:{promptGuidelines:[]}},ctx);
  const askResult=await ext.tools.get('link_send').definition.execute('test',{to:process.env.AGENT_LINK_ID,text:'Return a draft',expectsReply:true});
  assert((await guard({entries:[],context:{contextMessages:[]}},ctx))?.continue,'unanswered request did not trigger recovery');
- const response=await ext.tools.get('link_send').definition.execute('test',{to:process.env.AGENT_LINK_ID,text:'Concrete draft'});
- assert(response.details.replyTo===askResult.details.id,'single pending request not automatically correlated');
+ const response=await ext.tools.get('link_reply').definition.execute('test',{id:askResult.details.id,text:'Concrete draft'});
+ assert(response.details.replyTo===askResult.details.id,'reply-by-ID did not correlate request');
  await ext.tools.get('link_ack').definition.execute('test',{id:askResult.details.id});
  assert(!(await guard({entries:[],context:{contextMessages:[]}},ctx))?.continue,'completed request kept triggering recovery');
  start({systemPromptOptions:{promptGuidelines:[]}},ctx);

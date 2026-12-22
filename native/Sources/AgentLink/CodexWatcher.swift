@@ -8,11 +8,12 @@ final class CodexWatcher {
     private let agent: String
     private let thread: String
     private let executable: String
+    private let allowResume:Bool
 
-    init(store: SQLiteStore, agent: String, thread: String, executable: String) throws {
+    init(store: SQLiteStore, agent: String, thread: String, executable: String, allowResume:Bool=false) throws {
         guard UUID(uuidString: thread) != nil else { throw StoreError(message: "--thread must be an exact Codex thread UUID") }
         guard !agent.isEmpty else { throw StoreError(message: "--agent or AGENT_LINK_ID required") }
-        self.store = store; self.agent = agent; self.thread = thread; self.executable = executable
+        self.store = store; self.agent = agent; self.thread = thread; self.executable = executable;self.allowResume=allowResume
         try store.execute("""
         CREATE TABLE IF NOT EXISTS codex_wakeups (
           thread_id TEXT NOT NULL, message_id TEXT NOT NULL, state TEXT NOT NULL,
@@ -39,6 +40,11 @@ final class CodexWatcher {
     }
 
     private func tick() throws {
+        // A terminal-owned conversation must acquire its own writer before delivery.
+        // The launcher marker is replaced only when its real MCP runtime registers.
+        if let identity=try store.rows("SELECT session_id FROM agents WHERE id=?",[agent]).first,
+           let session=identity["session_id"] as? String,
+           session.hasPrefix("launcher-") || session.hasPrefix("pending-") { return }
         _ = LinkCore(store:store).handle(method:"POST",target:"/v1/recover",body:["agent":agent])
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let messages = try store.transaction { () throws -> [[String: Any]] in
@@ -71,7 +77,7 @@ final class CodexWatcher {
         """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [executable, "queue", "--thread", thread, "--message", prompt, "--resume"]
+        process.arguments = [executable, "queue", "--thread", thread, "--message", prompt] + (allowResume ? ["--resume"] : [])
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("agent-link-queue-\(UUID().uuidString).log")
         FileManager.default.createFile(atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600])
         defer { try? FileManager.default.removeItem(at: output) }

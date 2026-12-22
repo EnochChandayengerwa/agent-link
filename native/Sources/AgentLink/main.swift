@@ -9,7 +9,10 @@ func usage() {
       agent-link herdr install-launchers
       agent-link serve
       agent-link mcp serve
-      agent-link codex watch --agent ID --thread UUID [--codex PATH] [--once]
+      agent-link codex watch --agent ID --thread UUID [--codex PATH] [--once] [--resume]
+      agent-link status [--workspace NAME | --agent ID]
+      agent-link doctor [--workspace NAME] [--repair]
+      agent-link herdr retire   # JSON {id} on stdin
       agent-link herdr spawn    # JSON request on stdin; opt-in integration
       agent-link version
       agent-link cheatsheet
@@ -24,7 +27,7 @@ func usage() {
 let command = CommandLine.arguments.dropFirst().first ?? "serve"
 if command == "cheatsheet" { print(linkCommandReference); exit(0) }
 if command == "help" || command == "--help" || command == "-h" { usage(); exit(0) }
-if command == "version" || command == "--version" { print("agent-link 0.8.0"); exit(0) }
+if command == "version" || command == "--version" { print("agent-link 0.9.0"); exit(0) }
 if command == "start" || (command == "herdr" && CommandLine.arguments.dropFirst(2).first == "install-launchers") {
     do {
         if command == "start" { try Launcher().run(Array(CommandLine.arguments.dropFirst(2))) }
@@ -34,8 +37,8 @@ if command == "start" || (command == "herdr" && CommandLine.arguments.dropFirst(
 }
 let mcpMode = command == "mcp" && CommandLine.arguments.dropFirst(2).first == "serve"
 let watchMode = command == "codex" && CommandLine.arguments.dropFirst(2).first == "watch"
-let spawnMode = command == "herdr" && CommandLine.arguments.dropFirst(2).first == "spawn"
-guard command == "serve" || mcpMode || watchMode || spawnMode else { fputs("Unknown command: \(CommandLine.arguments.dropFirst().joined(separator: " "))\n", stderr); usage(); exit(2) }
+let spawnMode = command == "herdr" && ["spawn","retire"].contains(CommandLine.arguments.dropFirst(2).first ?? "")
+guard ["serve","status","doctor"].contains(command) || mcpMode || watchMode || spawnMode else { fputs("Unknown command: \(CommandLine.arguments.dropFirst().joined(separator: " "))\n", stderr); usage(); exit(2) }
 
 let home = FileManager.default.homeDirectoryForCurrentUser
 let defaultDirectory = home.appendingPathComponent(".agent-link", isDirectory: true).path
@@ -48,10 +51,20 @@ do {
     let store = try SQLiteStore(path: databasePath)
     _ = chmod(databasePath, 0o600)
     let core = LinkCore(store: store)
-    if spawnMode {
-        let data = try FileHandle.standardInput.read(upToCount: 16_001) ?? Data()
-        guard data.count <= 16_000, let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw StoreError(message: "Expected a JSON object on stdin, max 16000 bytes") }
-        let result = try HerdrSpawner(store: store).spawn(request)
+    if command == "status" || command == "doctor" {
+        let args=Array(CommandLine.arguments.dropFirst(2))
+        func option(_ name:String) -> String? { guard let i=args.firstIndex(of:name), i+1<args.count else { return nil }; return args[i+1] }
+        let workspace=option("--workspace") ?? ProcessInfo.processInfo.environment["AGENT_LINK_WORKSPACE"]
+        let result:[String:Any]
+        if command == "doctor" { result=try core.doctor(workspace:workspace,repair:args.contains("--repair")) }
+        else if let id=option("--agent") ?? ProcessInfo.processInfo.environment["AGENT_LINK_ID"] { result=core.handle(method:"GET",target:"/v1/status?agent=\(id)").body }
+        else { let suffix=workspace.map { "?workspace=" + ($0.addingPercentEncoding(withAllowedCharacters:CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn:"&=+#?"))) ?? $0) } ?? ""; result=core.handle(method:"GET",target:"/v1/agents"+suffix).body }
+        print(String(decoding:try JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]),as:UTF8.self))
+    } else if spawnMode {
+        let data = try FileHandle.standardInput.read(upToCount: 96_001) ?? Data()
+        guard data.count <= 96_000, let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw StoreError(message: "Expected a JSON object on stdin, max 96000 bytes") }
+        let adapter=HerdrSpawner(store:store)
+        let result = try CommandLine.arguments.dropFirst(2).first == "retire" ? adapter.retire(request) : adapter.spawn(request)
         print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
     } else if watchMode {
         let arguments = Array(CommandLine.arguments.dropFirst(3))
@@ -62,7 +75,7 @@ do {
         let environment = ProcessInfo.processInfo.environment
         let agent = option("--agent") ?? environment["AGENT_LINK_ID"] ?? ""
         let thread = option("--thread") ?? environment["CODEX_THREAD_ID"] ?? ""
-        try CodexWatcher(store: store, agent: agent, thread: thread, executable: option("--codex") ?? "codex").run(stateDirectory: stateDirectory, once: arguments.contains("--once"))
+        try CodexWatcher(store: store, agent: agent, thread: thread, executable: option("--codex") ?? "codex",allowResume:arguments.contains("--resume")).run(stateDirectory: stateDirectory, once: arguments.contains("--once"))
     } else if mcpMode {
         let environment = ProcessInfo.processInfo.environment
         guard let id = environment["AGENT_LINK_ID"], !id.isEmpty else { throw RequestError(description: "Set AGENT_LINK_ID before starting the Link MCP server") }

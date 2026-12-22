@@ -48,8 +48,12 @@ final class Launcher {
         while index < arguments.count {
             let arg = arguments[index]
             if arg == "--" { extra = Array(arguments.dropFirst(index+1)); break }
-            guard ["--name","--workspace","--model","--role","--resume"].contains(arg), index+1 < arguments.count else { throw StoreError(message: "Unknown or incomplete launcher option: \(arg)") }
+            guard ["--name","--workspace","--model","--role","--resume","--effort","--directory","--display-name"].contains(arg), index+1 < arguments.count else { throw StoreError(message: "Unknown or incomplete launcher option: \(arg)") }
             options[arg] = arguments[index+1]; index += 2
+        }
+        if let directory = options["--directory"] {
+            guard FileManager.default.changeCurrentDirectoryPath((directory as NSString).expandingTildeInPath) else { throw StoreError(message:"directory must exist and be accessible") }
+            environment["PWD"] = FileManager.default.currentDirectoryPath
         }
         guard kind != "pi" || options["--resume"] == nil else { throw StoreError(message: "For Pi session controls, pass options after --") }
         let terminal = environment["HC_TERMINAL_ID"]
@@ -61,7 +65,9 @@ final class Launcher {
             workspace = "herdr-" + space
         }
         workspace = workspace ?? "default"
-        var id = options["--name"] ?? environment["AGENT_LINK_ID"] ?? (kind + "-" + (terminal ?? String(getpid())))
+        let displayName = options["--display-name"] ?? options["--name"] ?? environment["AGENT_LINK_NAME"] ?? environment["AGENT_LINK_ID"] ?? (kind + "-" + (terminal ?? String(getpid())))
+        guard displayName.count<=80 else { throw StoreError(message:"name exceeds 80 characters") }
+        var id = linkAgentSlug(options["--name"] ?? environment["AGENT_LINK_ID"] ?? displayName)
         guard id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", options: .regularExpression) != nil else { throw StoreError(message: "Invalid agent name; use letters, numbers, dot, underscore or hyphen, max 64 characters") }
         guard let workspace, !workspace.isEmpty, workspace.count <= 100 else { throw StoreError(message: "Invalid workspace name") }
         let state = URL(fileURLWithPath: environment["AGENT_LINK_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-link").path).standardizedFileURL.path
@@ -85,11 +91,11 @@ final class Launcher {
         guard flock(lock,LOCK_EX | LOCK_NB) == 0 else { throw StoreError(message: "Agent \(id) already has a launcher; use another --name") }
         environment["AGENT_LINK_HOME"] = state; environment["AGENT_LINK_SOCKET"] = socket
         environment["AGENT_LINK_ID"] = id; environment["AGENT_LINK_WORKSPACE"] = workspace
-        environment["AGENT_LINK_NAME"] = id; environment["AGENT_LINK_BIN"] = executable
+        environment["AGENT_LINK_NAME"] = displayName; environment["AGENT_LINK_BIN"] = executable
         if terminal != nil { environment["AGENT_LINK_HERDR"] = "1" } else { environment.removeValue(forKey: "AGENT_LINK_HERDR") }
         try ensureService(state: state, socket: socket)
         log("\(id) · workspace \(workspace) · Link ready\(terminal == nil ? "" : " · helper spawning enabled")")
-        log("Tools: link_help · link_peers · link_send · link_inbox · link_ack · link_history · link_requests · link_tasks · link_spawn (Herdr). These are agent tools, not shell commands. Pi: /link. Terminal: agent-link cheatsheet.")
+        log("Tools: link_help · link_status · link_peers · link_send · link_reply · link_inbox · link_ack · link_history · link_requests · link_tasks · link_spawn/link_retire (Herdr). These are agent tools, not shell commands. Pi: /link. Terminal: agent-link cheatsheet.")
         // Caught signal handlers reset on exec, so the harness retains normal Ctrl+C.
         let oldINT = signal(SIGINT, { _ in })
         let oldTERM = signal(SIGTERM, { value in launcherSignal = value })
@@ -124,7 +130,11 @@ final class Launcher {
         } else {
             let binary = environment["AGENT_LINK_CODEX_BIN"] ?? "codex"
             let mcpEnv = mcpEnvironment(state:state,socket:socket,id:id,workspace:workspace,harness:"codex-cli")
-            let config: [String: Any] = ["mcp_servers.agent-link.command":executable,"mcp_servers.agent-link.args":["mcp","serve"],"mcp_servers.agent-link.env":mcpEnv]
+            var config: [String: Any] = ["mcp_servers.agent-link.command":executable,"mcp_servers.agent-link.args":["mcp","serve"],"mcp_servers.agent-link.env":mcpEnv]
+            if let effort = options["--effort"] {
+                guard ["low","medium","high"].contains(effort) else { throw StoreError(message:"--effort must be low, medium, or high") }
+                config["model_reasoning_effort"] = effort
+            }
             var flags: [String] = []
             for key in config.keys.sorted() { flags += ["-c",key + "=" + toml(config[key]!)] }
             if let model = options["--model"] { flags += ["--model",model] }
@@ -147,9 +157,9 @@ final class Launcher {
     }
 
     private func mcpEnvironment(state:String,socket:String,id:String,workspace:String,harness:String) -> [String:String] {
-        var result = ["AGENT_LINK_HOME":state,"AGENT_LINK_SOCKET":socket,"AGENT_LINK_ID":id,"AGENT_LINK_NAME":id,"AGENT_LINK_WORKSPACE":workspace,"AGENT_LINK_HARNESS":harness]
+        var result = ["AGENT_LINK_HOME":state,"AGENT_LINK_SOCKET":socket,"AGENT_LINK_ID":id,"AGENT_LINK_NAME":environment["AGENT_LINK_NAME"] ?? id,"AGENT_LINK_WORKSPACE":workspace,"AGENT_LINK_HARNESS":harness]
         if let terminal = environment["HC_TERMINAL_ID"] { result["HC_TERMINAL_ID"] = terminal; result["AGENT_LINK_HERDR"] = "1" }
-        for key in ["HERDR_APP_HOME","AGENT_LINK_PI_EXTENSION","AGENT_LINK_PI","AGENT_LINK_HC","AGENT_LINK_HERDR_APP","AGENT_LINK_SPAWN_MIN_FREE_GB"] { if let value = environment[key] { result[key] = value } }
+        for key in ["AGENT_LINK_PARENT","AGENT_LINK_ROLE","AGENT_LINK_CODEX_BIN","HERDR_APP_HOME","AGENT_LINK_PI_EXTENSION","AGENT_LINK_PI","AGENT_LINK_HC","AGENT_LINK_HERDR_APP","AGENT_LINK_SPAWN_MIN_FREE_GB"] { if let value = environment[key] { result[key] = value } }
         return result
     }
 
@@ -194,7 +204,7 @@ final class Launcher {
         guard lock >= 0 else { throw StoreError(message: "Cannot open service-start lock") }; defer { close(lock) }
         guard flock(lock,LOCK_EX) == 0 else { throw StoreError(message: "Cannot lock service startup") }
         if let existing = serviceHealth(socket) {
-            if (existing["features"] as? [String] ?? []).contains("reply-tracking") { return }
+            if (existing["features"] as? [String] ?? []).contains("reply-tool-v1") { return }
             // Upgrade only a launcher-recorded process proven to own this exact socket.
             let record = URL(fileURLWithPath:state + "/service.pid")
             guard let text = try? String(contentsOf:record,encoding:.utf8), let pid = Int32(text.trimmingCharacters(in:.whitespacesAndNewlines)), pid > 1,
@@ -232,11 +242,13 @@ final class Launcher {
     }
 
     private func healthy(_ socket:String) -> Bool {
-        (serviceHealth(socket)?["features"] as? [String] ?? []).contains("reply-tracking")
+        (serviceHealth(socket)?["features"] as? [String] ?? []).contains("reply-tool-v1")
     }
 
     private func piExtension() throws -> String {
         if let path = environment["AGENT_LINK_PI_EXTENSION"], FileManager.default.fileExists(atPath: path) { return path }
+        let opt = URL(fileURLWithPath:executable).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("opt/agent-link/share/agent-link/pi-extension/index.ts")
+        if FileManager.default.fileExists(atPath:opt.path) { return opt.path }
         var directory = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent()
         for _ in 0..<6 {
             for suffix in ["share/agent-link/pi-extension/index.ts","pi-extension/index.ts"] {
@@ -277,7 +289,7 @@ final class Launcher {
             }
             throw StoreError(message: "Codex thread creation timed out")
         }
-        try send(["method":"initialize","id":0,"params":["clientInfo":["name":"agent_link_launcher","version":"0.8.0"]]])
+        try send(["method":"initialize","id":0,"params":["clientInfo":["name":"agent_link_launcher","version":"0.9.0"]]])
         _ = try receive(0); try send(["method":"initialized","params": [String:Any]()])
         var params: [String:Any] = ["cwd":cwd,"ephemeral":false,"config":config]
         if let model { params["model"] = model }

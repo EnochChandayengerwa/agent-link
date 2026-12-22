@@ -21,7 +21,7 @@ final class MCPServer {
     }
 
     func run() {
-        let registered = core.handle(method: "POST", target: "/v1/register", body: ["id": id, "name": name, "workspace": workspace, "harness": harness, "sessionId": sessionID])
+        let registered = core.handle(method: "POST", target: "/v1/register", body: ["id": id, "name": name, "workspace": workspace, "harness": harness, "sessionId": sessionID,"role":ProcessInfo.processInfo.environment["AGENT_LINK_ROLE"] ?? "","capabilities":spawner == nil ? ["link","reply-tool-v1"] : ["link","reply-tool-v1","spawn:pi","spawn:codex"]])
         guard registered.status < 300 else {
             fputs("Agent Link MCP: \(registered.body["error"] as? String ?? "registration failed")\n", stderr)
             return
@@ -53,7 +53,7 @@ final class MCPServer {
                 "protocolVersion": ((request["params"] as? [String: Any])?["protocolVersion"] as? String) ?? "2024-11-05",
                 "capabilities": ["tools": [String: Any]()],
                 "instructions": "Identity: \(id); workspace: \(workspace).\n" + linkOperatingContract,
-                "serverInfo": ["name": "agent-link", "version": "0.8.0"]
+                "serverInfo": ["name": "agent-link", "version": "0.9.0"]
             ]]
         }
         if method == "ping" { return ["jsonrpc": "2.0", "id": requestID ?? NSNull(), "result": [String: Any]()] }
@@ -75,8 +75,10 @@ final class MCPServer {
         let empty: [String: Any] = ["type": "object", "properties": [String: Any](), "additionalProperties": false]
         var result: [[String: Any]] = [
             ["name": "link_help", "description": "Show Agent Link command and tool reference.", "inputSchema": empty],
+            ["name":"link_status","description":"Inspect your actual immutable identity, roles, active peers, incoming messages, and pending requests. Use this after errors or when stuck.","inputSchema":empty],
+            ["name":"link_reply","description":"Reply to an incoming message or reminder by ID. Routes to its real sender, correlates the original request, and acknowledges after storing the reply. Duplicate identical replies are reused. Results do not request another reply.","inputSchema":["type":"object","properties":["id":["type":"string"],"text":["type":"string","minLength":1,"maxLength":8000]],"required":["id","text"],"additionalProperties":false]],
             ["name": "link_peers", "description": "Discover online persistent agents in this workspace.", "inputSchema": empty],
-            ["name": "link_send", "description": "Send a durable freeform message to another persistent agent. Optional thread, reply, context references and task metadata can organize the conversation.", "inputSchema": ["type": "object", "properties": ["to": ["type": "string"], "text": ["type": "string"], "taskId": ["type": "string"], "threadId": ["type": "string"], "replyTo": ["type": "string", "description":"Exact ID of the incoming message you are replying to, not its replyTo field"], "contextRefs": ["type": "array", "items": ["type": "string"]], "idempotencyKey": ["type": "string"],"expectsReply":["type":"boolean","description":"True only for a question or new assignment needing a reply. Leave false/omit for results, acknowledgements, and FYI updates."],"replyTimeoutSeconds":["type":"integer","minimum":30,"maximum":3600]], "required": ["to", "text"], "additionalProperties": false]],
+            ["name": "link_send", "description": "Send a durable freeform message to another persistent agent. Optional thread, reply, context references and task metadata can organize the conversation.", "inputSchema": ["type": "object", "properties": ["to": ["type": "string"], "text": ["type": "string"], "taskId": ["type": "string"], "threadId": ["type": "string"], "replyTo": ["type": "string", "description":"Exact ID of the incoming message you are replying to, not its replyTo field"], "contextRefs": ["type": "array", "items": ["type": "string"]], "idempotencyKey": ["type": "string"],"expectsReply":["type":"boolean","description":"True only for a question or new assignment needing a reply. Leave false/omit for results, acknowledgements, and FYI updates."],"replyTimeoutSeconds":["type":"integer","minimum":30,"maximum":3600]], "required": ["text"], "additionalProperties": false]],
             ["name": "link_inbox", "description": "Read all unacknowledged messages for this agent, including messages presented automatically.", "inputSchema": empty],
             ["name": "link_ack", "description": "Acknowledge after acting and sending a required reply; reply-required requests reject premature acknowledgement.", "inputSchema": ["type": "object", "properties": ["id": ["type": "string"]], "required": ["id"], "additionalProperties": false]],
             ["name":"link_requests", "description":"List outgoing reply-required requests and their waiting/answered/overdue/stalled status, or cancel one. Acknowledgement alone is not a reply.", "inputSchema":["type":"object","properties":["action":["type":"string","enum":["list","cancel"]],"id":["type":"string"]],"additionalProperties":false]],
@@ -84,7 +86,13 @@ final class MCPServer {
             ["name": "link_tasks", "description": "Optional shared task records. Messages remain the communication primitive.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "create", "claim", "update", "note"]], "taskId": ["type": "string"], "title": ["type": "string"], "description": ["type": "string"], "assignee": ["type": "string"], "status": ["type": "string", "enum": ["open", "claimed", "blocked", "done", "cancelled"]], "note": ["type": "string"]], "required": ["action"], "additionalProperties": false]]
         ]
         if spawner != nil {
-            result.append(["name": "link_spawn", "description": "Create a persistent Pi helper in a readable Herdr pane. Include a real brief in context and a firstTask producing a result now (not a greeting or a promise to wait). Maximum two managed helpers per workspace; memory admission checks apply. Reusing the same name returns its existing helper. Helpers cannot spawn more helpers.", "inputSchema": ["type": "object", "properties": ["name": ["type": "string"], "role": ["type": "string", "maxLength": 2000], "context": ["type": "string", "maxLength": 2000], "firstTask": ["type":"string","maxLength":2000], "model": ["type": "string", "enum": ["gemma", "inkling"]], "placement": ["type": "string", "enum": ["right", "down"]]], "required": ["name", "role"], "additionalProperties": false]])
+            result.append(["name":"link_retire","description":"Close a managed collaborator after results are delivered. Only itself or its creator may retire it; no unrelated terminal can be closed. History is retained.","inputSchema":["type":"object","properties":["id":["type":"string"]],"required":["id"],"additionalProperties":false]])
+            result.append(["name":"link_spawn","description":"Create/reuse a collaborator in Herdr. Names accept mixed case and spaces; returned id is authoritative. No fixed helper-count limit; Mac memory admission applies. Helpers can spawn collaborators. Give a concrete firstTask and meaningful context. harness=pi uses gemma/inkling with Link tools; harness=codex uses a cloud Codex session with files, live web search, low effort by default and automatic wake-up. Reuse existing peers before spawning.","inputSchema":["type":"object","properties":["name":["type":"string","minLength":1,"maxLength":80],"role":["type":"string","maxLength":2000],"context":["type":"string","maxLength":5500],"firstTask":["type":"string","maxLength":2000],"harness":["type":"string","enum":["pi","codex"]],"model":["type":"string","maxLength":100],"effort":["type":"string","enum":["low","medium","high"]],"directory":["type":"string","description":"Existing working directory for the helper"],"placement":["type":"string","enum":["right","down"]]],"required":["name","role"],"additionalProperties":false]])
+        }
+        let readOnly=Set(["link_help","link_status","link_peers","link_history"])
+        for index in result.indices {
+            let name=result[index]["name"] as? String ?? ""
+            if readOnly.contains(name) { result[index]["annotations"]=["readOnlyHint":true,"openWorldHint":false] }
         }
         return result
     }
@@ -93,6 +101,15 @@ final class MCPServer {
         let response: APIResponse
         switch tool {
         case "link_help": return ["identity":id,"workspace":workspace,"reference":linkCommandReference,"operatingContract":linkOperatingContract]
+        case "link_status":
+            response = core.handle(method:"GET",target:"/v1/status?agent=\(queryValue(id))")
+            return response.body
+        case "link_reply":
+            response = core.handle(method:"POST",target:"/v1/reply",body:["agent":id,"sessionId":sessionID,"id":arguments["id"] ?? "","text":arguments["text"] ?? ""])
+            guard response.status < 300 else { throw MCPError(message:response.body["error"] as? String ?? "reply failed") }
+            return response.body
+        case "link_retire":
+            guard let spawner else { throw MCPError(message:"Herdr integration is disabled") }; return try spawner.retire(arguments)
         case "link_spawn":
             guard let spawner else { throw MCPError(message: "Herdr spawning is disabled") }
             return try spawner.spawn(arguments)

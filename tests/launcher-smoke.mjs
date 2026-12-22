@@ -1,6 +1,6 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,realpathSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname,basename} from 'node:path';
 const binary=resolve(process.argv[2]),home=mkdtempSync(join(tmpdir(),'link-launch-'));
@@ -12,12 +12,12 @@ env.PATH=dirname(binary)+':'+env.PATH;
 const run=(args)=>spawnSync(basename(binary),args,{env,encoding:'utf8',timeout:35000});
 writeFileSync(join(home,'extension.ts'),'// fixture');
 writeFileSync(fake,`#!/bin/sh\nexec '${process.execPath}' '${join(home,'fake.mjs')}' "$@"\n`,{mode:0o700});
-writeFileSync(join(home,'fake.mjs'),`import fs from 'node:fs';import readline from 'node:readline';import {DatabaseSync} from 'node:sqlite';const args=process.argv.slice(2);const log=(data)=>fs.appendFileSync(process.env.LAUNCHER_TEST_LOG,JSON.stringify(data)+'\\n');
+writeFileSync(join(home,'fake.mjs'),`import fs from 'node:fs';import readline from 'node:readline';import {DatabaseSync} from 'node:sqlite';const args=process.argv.slice(2);const log=(data)=>fs.appendFileSync(process.env.LAUNCHER_TEST_LOG,JSON.stringify({...data,at:Date.now()})+'\\n');
 if(args[0]==='app-server'){
  const rl=readline.createInterface({input:process.stdin});rl.on('line',line=>{const r=JSON.parse(line);if(r.method==='initialize')console.log(JSON.stringify({id:r.id,result:{}}));if(r.method==='thread/name/set'){log({kind:'name',params:r.params});console.log(JSON.stringify({id:r.id,result:{}}));}if(r.method==='thread/start'){log({kind:'thread',params:r.params});console.log(JSON.stringify({id:r.id,result:{thread:{id:'${thread}'}}}));}});
 }else if(args[0]==='resume'){
  log({kind:'resume',args,id:process.env.AGENT_LINK_ID});
- const db=new DatabaseSync(process.env.AGENT_LINK_HOME+'/link.sqlite');db.prepare('INSERT INTO messages(id,from_id,to_id,text,created) VALUES(?,?,?,?,?)').run('launcher-message','fixture',process.env.AGENT_LINK_ID,'Wake up',Date.now());db.close();
+ const db=new DatabaseSync(process.env.AGENT_LINK_HOME+'/link.sqlite');db.prepare('INSERT INTO messages(id,from_id,to_id,text,created) VALUES(?,?,?,?,?)').run('launcher-message','fixture',process.env.AGENT_LINK_ID,'Wake up',Date.now());setTimeout(()=>{db.prepare('UPDATE agents SET session_id=?,status=? WHERE id=?').run('fake-ready','online',process.env.AGENT_LINK_ID);log({kind:'ready'});db.close()},350);
  setTimeout(()=>process.exit(0),3000);
 }else if(args[0]==='queue'){log({kind:'queue',args,parent:process.ppid});console.log('Queued message fixture');}
 else {log({kind:'pi',args,id:process.env.AGENT_LINK_ID,workspace:process.env.AGENT_LINK_WORKSPACE,bin:process.env.AGENT_LINK_BIN,spawn:process.env.AGENT_LINK_HERDR});}
@@ -31,12 +31,12 @@ try{
  ok(identityDB.prepare('SELECT workspace FROM agents WHERE id=?').get('alice')?.workspace==='studio','launcher did not reserve workspace identity');identityDB.close();
  r=run(['start','pi','--name','alice','--workspace','other-studio']);ok(r.status===0,r.stderr);
  const scoped=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).at(-1);ok(scoped.id!=='alice'&&scoped.workspace==='other-studio','launcher names collided across workspaces');
- r=run(['start','codex','--name','leader','--workspace','studio']);ok(r.status===0,r.stderr);
+ r=run(['start','codex','--name','leader','--workspace','studio','--effort','low','--directory',home]);ok(r.status===0,r.stderr);
  ok(readFileSync(join(home,'service.pid'),'utf8')===pid,'shared service was replaced');
  const rows=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
- const start=rows.find(r=>r.kind==='thread');ok(start.params.ephemeral===false,'thread not persistent');
+ const start=rows.find(r=>r.kind==='thread');ok(start.params.ephemeral===false,'thread not persistent');ok(realpathSync(start.params.cwd)===realpathSync(home),'working directory not applied to thread');ok(start.params.config.model_reasoning_effort==='low','Codex effort not applied to exact thread');
  const resume=rows.find(r=>r.kind==='resume');ok(resume.args[1]===thread,'resumed wrong thread');ok(resume.args.some(a=>a.includes('"AGENT_LINK_ID"="leader"')),'MCP identity configuration missing');ok(!resume.args.some(a=>a.includes('\\/')),'TOML path escaping invalid');
- const calls=rows.filter(r=>r.kind==='queue');ok(calls.length===1&&calls[0].args.includes(thread),'automatic watcher not attached to returned thread');
+ const calls=rows.filter(r=>r.kind==='queue');const ready=rows.find(r=>r.kind==='ready');ok(ready&&calls.every(r=>r.at>=ready.at),'watcher queued before the interactive runtime was ready');ok(calls.every(r=>!r.args.includes('--resume')),'watcher launched a competing writer');ok(calls.length===1&&calls[0].args.includes(thread),'automatic watcher not attached to returned thread');
  let running=true;try{process.kill(calls[0].parent,0)}catch{running=false}ok(!running,'watcher survived launcher exit');
  for(const kind of ['claude','copilot']) {
    const flag=kind==='claude'?'--mcp-config':'--additional-mcp-config';

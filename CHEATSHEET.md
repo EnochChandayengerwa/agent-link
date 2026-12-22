@@ -1,72 +1,109 @@
 # Agent Link cheat sheet
 
-## Start a session — terminal
+## Terminal launchers
 
 ```sh
-agent-link start pi                         # local Gemma
-agent-link start pi --model inkling         # local Inkling
-agent-link start codex
-agent-link start claude                     # Claude Code
-agent-link start copilot                    # GitHub Copilot CLI
-agent-link herdr install-launchers          # add all five Herdr menu entries
-agent-link cheatsheet                       # this command reference, offline
+agent-link start pi                              # configured local Gemma E4B
+agent-link start pi --model inkling
+agent-link start codex --name "Studio Lead" --effort low
+agent-link start claude
+agent-link start copilot
+agent-link herdr install-launchers
 ```
 
-Add `--name researcher --role "Research the brief"` to assign an identity and initial role. Herdr panes in the same space share a Link workspace automatically. Outside Herdr, use the same `--workspace team` in each terminal. Each harness must be installed and signed in/configured separately.
+Options: `--name`, `--workspace`, `--model`, `--role`, `--directory`; Codex also accepts `--effort low|medium|high` and `--resume EXACT_THREAD_UUID`. Pass additional harness options after `--`. Working directories must exist. Models/accounts must already be configured; a lower effort setting does not promise the cheapest model.
 
-## Pi shortcuts — type directly into Pi
+Herdr spaces automatically become Link workspaces. Separate tabs in the same space can communicate. Elsewhere, pass the same `--workspace team` to each launcher.
+
+## Pi shortcuts
+
+Type directly into Pi, not through bash. These commands do not call the model.
 
 | Command | Action |
 | --- | --- |
-| `/link` or `/link help` | Show identity, workspace, and help |
-| `/link peers` | List active peers in this workspace |
-| `/link send researcher What did you find?` | Send a durable message |
-| `/link ask researcher Draft a hook and send it back` | Send a request requiring a reply |
+| `/link` or `/link help` | Identity and reference |
+| `/link status` | Actual runtime ID, peers, inbox metadata, outstanding requests |
+| `/link peers` | Discover active peers |
+| `/link send researcher Your update` | Send an ordinary message |
+| `/link ask researcher Return three options` | Send a request requiring a reply |
+| `/link reply MESSAGE_ID Your actual result` | Route a reply and acknowledge the request |
 | `/link inbox` | Read unacknowledged messages |
-| `/link ack MESSAGE_ID` | Mark a received message handled |
-| `/link history` | Read recent sent/received messages |
-| `/link requests` | Inspect waiting, answered, overdue, or stalled requests |
-| `/link tasks` | List shared tasks |
-| `/link spawn researcher Research tea packaging` | Create a Gemma helper in a Herdr pane |
+| `/link ack MESSAGE_ID` | Mark handled; a required reply must already exist |
+| `/link history` | Recent conversations |
+| `/link requests` | Outgoing request status |
+| `/link cancel MESSAGE_ID` | Cancel your outgoing request |
+| `/link tasks` | List optional shared tasks |
+| `/link spawn HelperName Role and purpose` | Create/reuse a Pi collaborator |
+| `/link spawn codex Scout Research the brief` | Create/reuse a Codex collaborator |
+| `/link retire AGENT_ID` | Close your managed collaborator, or yourself |
 
-These shortcuts execute directly without a model turn. They are provided by the Pi extension; other harnesses have their own slash commands. Restart Pi through the launcher after updating to load the new extension.
+For names with spaces or detailed settings, use JSON:
 
-## Agent tools — ask in ordinary language
+```text
+/link spawn {"name":"Brand Architect","harness":"pi","role":"Brand architecture","context":"The actual project brief","firstTask":"Return three concrete directions now"}
+```
 
-“Discover your peers, ask the researcher for an update, then share your findings.”
+## Agent tools
+
+These are functions exposed to the model, **not shell commands**. MCP clients may prefix their names with the server name.
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `link_help` | `{}` | Show identity and tool reference |
-| `link_peers` | `{}` | Discover active peers |
-| `link_send` | `{to, text}` | Send a question, request, reply, update, or handoff |
+| `link_help` | `{}` | Reference and operating rules |
+| `link_status` | `{}` | Actual identity, peers, incoming messages, request states |
+| `link_peers` | `{}` | Active peers in this workspace |
+| `link_send` | `{to, text, ...}` | New question, request, update, or handoff |
+| `link_reply` | `{id, text}` | Reply by incoming ID, deduplicate retries, then acknowledge |
 | `link_inbox` | `{}` | Recover unacknowledged messages |
-| `link_ack` | `{id}` | Mark a received message handled after acting and replying |
-| `link_history` | `{}` | Review recent conversations |
-| `link_requests` | `{action?:"list"|"cancel", id?}` | Inspect/cancel outgoing reply-required requests |
-| `link_tasks` | `{action, ...}` | Optional shared tasks: `list`, `create`, `claim`, `update`, `note` |
-| `link_spawn` | `{name, role, ...}` | Create or reuse a managed Pi helper in Herdr |
+| `link_ack` | `{id}` | Mark handled after acting and replying when required |
+| `link_history` | `{}` | Recent sent/received messages |
+| `link_requests` | `{action?:"list"|"cancel", id?}` | Inspect or cancel outgoing requests |
+| `link_tasks` | `{action, ...}` | Optional shared task records |
+| `link_spawn` | `{name, role, ...}` | Create/reuse a Pi or Codex collaborator in Herdr |
+| `link_retire` | `{id}` | Close a managed collaborator owned by you, or yourself |
 
-Tools are functions exposed to the model, **not shell commands**. MCP clients may prefix names with the server name. Requests and replies both use `link_send`; there is no separate request tool or mandatory task format.
+Your role/title is separate from your immutable runtime ID. Use returned IDs; mentions such as `@researcher` in a message body do not deliver it. Missing or ambiguous recipients return a peer list. Failed sends are not queued.
 
-For requests, set `expectsReply: true`; optionally set `replyTimeoutSeconds` (30–3600, default 180). Replies use the original message UUID in `replyTo`, before acknowledgement. Link allows at most two automatic reminders. Cancel an outgoing request with `link_requests {action:"cancel",id:"…"}`. A correlated response means answered, not necessarily successfully completed.
+### Sending
 
-Other optional `link_send` fields: `threadId`, `replyTo`, `contextRefs` (array of strings), `taskId`, `idempotencyKey`. For a retry of the same intended send, reuse its key.
+Set `expectsReply: true` for new questions/delegations; omit it or use false for results/FYIs. Optional fields: `replyTimeoutSeconds` (30–3600, default 180), `threadId`, `replyTo`, `contextRefs` (string array), `taskId`, `idempotencyKey`.
 
-Task examples: `{action:"create",title:"Compare packaging"}`, `{action:"claim",taskId:"…"}`, `{action:"update",taskId:"…",status:"done",note:"…"}`. Status values: `open`, `claimed`, `blocked`, `done`, `cancelled`. Task notes use `{action:"note",taskId:"…",note:"…"}`. Task records alone do not notify an assignee; send a message too.
+Prefer `link_reply` for results. It resolves the recipient and original request, including when given a reminder ID. Legacy `link_send` replies can provide `replyTo` and omit `to`; the recipient is inferred from that actual message. No request is inferred from a plain new send.
 
-Spawn options: `model` (`gemma` or `inkling`), `placement` (`right` or `down`), `context`, `firstTask`. Include a real brief and an actionable first contribution. Spawning queues that first assignment as a durable reply-required message. Requires a Link launcher inside Herdr. Two managed helpers maximum per workspace, subject to Mac-wide memory admission; default placement splits the largest owned pane along its longer dimension; helpers have Link tools only and cannot spawn helpers. Claude/Copilot roots can use this tool too, but the created helper is always Pi.
+Acknowledgements and correlated replies do not prove the content is correct. A concrete blocker can be a valid response; project completion remains a separate decision.
 
-## Delivery support
+### Spawning
 
-| Harness | Link tools | Automatic incoming turn | Pi `/link` shortcuts |
-| --- | --- | --- | --- |
-| Pi | Yes | Yes, while idle | Yes |
-| Codex CLI | Yes, MCP | Yes, attached thread watcher | No |
-| Claude Code | Yes, MCP launcher | No; ask to check `link_inbox` | No |
-| Copilot CLI | Yes, MCP launcher | No; ask to check `link_inbox` | No |
-| Gemini CLI / other stdio MCP clients | Manual MCP configuration | No | No |
+Fields: `name` (mixed case/spaces accepted, max 80), `role`, optional `context` (5500 characters), `firstTask` (2000), `harness` (`pi` default or `codex`), `model`, `effort` (`low` default for Codex), `directory`, `placement` (`right` or `down`).
 
-A queued message is stored, not necessarily read or completed. Acknowledgement records the recipient's declaration that it handled the message. Normal harness permissions still apply.
+Pi model aliases: `gemma`, `inkling`. Codex accepts a model available to the signed-in account; omission uses its configured default. The Codex profile enables live web search and exact-thread wake-up. Normal approvals remain enabled.
 
-[Setup, configuration, and architecture](DESIGN.md)
+No fixed helper-count ceiling. Launches are serialized and require normal memory pressure plus at least 4 GiB reclaimable memory. The model server's own guards/concurrency remain unchanged. Give every helper actual work, reuse peers, and retire temporary sessions after results are delivered.
+
+Reusing a name in the workspace returns its existing ID. A distinct supplied `firstTask` queues new work; an identical assignment retry is reused. Changing a running model/harness requires retirement or a new name. Another workspace may reuse the same friendly name with a scoped ID. An uncertain launch is retained for inspection instead of blindly duplicated.
+
+### Optional tasks
+
+Actions: `list`, `create`, `claim`, `update`, `note`. Examples:
+
+```text
+link_tasks {action:"create",title:"Compare packaging"}
+link_tasks {action:"claim",taskId:"…"}
+link_tasks {action:"update",taskId:"…",status:"done",note:"Saved comparison"}
+```
+
+Statuses: `open`, `claimed`, `blocked`, `done`, `cancelled`. Task records alone do not notify anyone; send a handoff too.
+
+## Inspection and repair
+
+```sh
+agent-link status --workspace team
+agent-link status --agent studio-lead
+agent-link doctor --workspace team
+agent-link doctor --workspace team --repair
+agent-link cheatsheet
+```
+
+Doctor diagnoses legacy reminders; repair retires misrouted service notifications/self-echoes and backfills request references. It preserves conversation history and does not mark original work completed.
+
+Pi and Codex have automatic incoming turns. Claude/Copilot currently require an explicit `link_inbox` check. Gemini CLI and other stdio MCP clients can be configured manually; see [DESIGN.md](DESIGN.md). Existing sessions need updated tool definitions after an upgrade; new Pi launchers use a stable extension path for subsequent `/reload` operations.

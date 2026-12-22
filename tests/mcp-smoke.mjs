@@ -57,7 +57,8 @@ try {
   const requestMessage = await tool('link_send',{to:id,text:'Return a draft',expectsReply:true});
   let rejected=false;try{await tool('link_ack',{id:requestMessage.id})}catch{rejected=true}
   assert(rejected,'MCP premature acknowledgement accepted');
-  await tool('link_send',{to:id,text:'Draft result',replyTo:requestMessage.id});
+  const replied=await tool('link_reply',{id:requestMessage.id,text:'Draft result'});assert(replied.acknowledged===requestMessage.id,'reply did not acknowledge atomically');
+  const status=await tool('link_status');assert(status.self.id===id,'identity snapshot failed');
   await tool('link_ack',{id:requestMessage.id});
   const requests=await tool('link_requests');assert(requests.some(r=>r.id===requestMessage.id&&r.requestStatus==='answered'),'MCP request tool failed');
   const task = await tool('link_tasks', { action: 'create', title: 'Optional MCP task' });
