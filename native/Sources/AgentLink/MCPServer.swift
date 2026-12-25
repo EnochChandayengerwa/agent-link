@@ -83,13 +83,15 @@ final class MCPServer {
             ["name": "link_ack", "description": "Acknowledge after acting and sending a required reply; reply-required requests reject premature acknowledgement.", "inputSchema": ["type": "object", "properties": ["id": ["type": "string"]], "required": ["id"], "additionalProperties": false]],
             ["name":"link_requests", "description":"List outgoing reply-required requests and their waiting/answered/overdue/stalled status, or cancel one. Acknowledgement alone is not a reply.", "inputSchema":["type":"object","properties":["action":["type":"string","enum":["list","cancel"]],"id":["type":"string"]],"additionalProperties":false]],
             ["name": "link_history", "description": "Review recent messages sent or received by this agent.", "inputSchema": empty],
-            ["name": "link_tasks", "description": "Optional shared task records. Messages remain the communication primitive.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "create", "claim", "update", "note"]], "taskId": ["type": "string"], "title": ["type": "string"], "description": ["type": "string"], "assignee": ["type": "string"], "status": ["type": "string", "enum": ["open", "claimed", "blocked", "done", "cancelled"]], "note": ["type": "string"]], "required": ["action"], "additionalProperties": false]]
+            ["name": "link_runs", "description": "Create or inspect a durable collaborative run.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "create", "get"]], "runId": ["type": "string"], "objective": ["type": "string"]], "required": ["action"], "additionalProperties": false]],
+            ["name": "link_artifacts", "description": "Register or inspect durable artifact references for collaborative work.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "register", "get"]], "artifactId": ["type": "string"], "runId": ["type": "string"], "kind": ["type": "string"], "uri": ["type": "string"], "title": ["type": "string"], "checksum": ["type": "string"], "metadata": ["type": "object"]], "required": ["action"], "additionalProperties": false]],
+            ["name": "link_tasks", "description": "Manage durable shared tasks and dependency graphs. Messages remain the communication primitive.", "inputSchema": ["type": "object", "properties": ["action": ["type": "string", "enum": ["list", "create", "claim", "update", "note"]], "taskId": ["type": "string"], "runId": ["type": "string"], "dependsOn": ["type": "array", "items": ["type": "string"]], "title": ["type": "string"], "description": ["type": "string"], "assignee": ["type": "string"], "status": ["type": "string", "enum": ["open", "claimed", "blocked", "done", "cancelled"]], "note": ["type": "string"]], "required": ["action"], "additionalProperties": false]]
         ]
         if spawner != nil {
             result.append(["name":"link_retire","description":"Close a managed collaborator after results are delivered. Only itself or its creator may retire it; no unrelated terminal can be closed. History is retained.","inputSchema":["type":"object","properties":["id":["type":"string"]],"required":["id"],"additionalProperties":false]])
             result.append(["name":"link_spawn","description":"Create/reuse a collaborator in Herdr. Names accept mixed case and spaces; returned id is authoritative. No fixed helper-count limit; Mac memory admission applies. Helpers can spawn collaborators. Give a concrete firstTask and meaningful context. harness=pi uses gemma/inkling with Link tools; harness=codex uses a cloud Codex session with files, live web search, low effort by default and automatic wake-up. Reuse existing peers before spawning.","inputSchema":["type":"object","properties":["name":["type":"string","minLength":1,"maxLength":80],"role":["type":"string","maxLength":2000],"context":["type":"string","maxLength":5500],"firstTask":["type":"string","maxLength":2000],"harness":["type":"string","enum":["pi","codex"]],"model":["type":"string","maxLength":100],"effort":["type":"string","enum":["low","medium","high"]],"directory":["type":"string","description":"Existing working directory for the helper"],"placement":["type":"string","enum":["right","down"]]],"required":["name","role"],"additionalProperties":false]])
         }
-        let readOnly=Set(["link_help","link_status","link_peers","link_history"])
+        let readOnly=Set(["link_help","link_status","link_peers","link_history","link_runs"])
         for index in result.indices {
             let name=result[index]["name"] as? String ?? ""
             if readOnly.contains(name) { result[index]["annotations"]=["readOnlyHint":true,"openWorldHint":false] }
@@ -137,10 +139,38 @@ final class MCPServer {
             response = core.handle(method: "GET", target: "/v1/history?agent=\(queryValue(id))")
             guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "history failed") }
             return response.body["messages"] ?? []
+        case "link_runs":
+            let action = arguments["action"] as? String ?? "list"
+            if action == "create" {
+                var body = arguments; body["agent"] = id
+                response = core.handle(method: "POST", target: "/v1/runs", body: body)
+            } else if action == "get" {
+                guard let runID = arguments["runId"] as? String else { throw MCPError(message: "runId required") }
+                response = core.handle(method: "GET", target: "/v1/runs/\(queryValue(runID))?agent=\(queryValue(id))")
+            } else {
+                response = core.handle(method: "GET", target: "/v1/runs?agent=\(queryValue(id))")
+            }
+            guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "run operation failed") }
+            return response.body["run"] ?? response.body["runs"] ?? NSNull()
+        case "link_artifacts":
+            let action = arguments["action"] as? String ?? "list"
+            if action == "register" {
+                var body = arguments; body["agent"] = id
+                response = core.handle(method: "POST", target: "/v1/artifacts", body: body)
+            } else if action == "get" {
+                guard let artifactID = arguments["artifactId"] as? String else { throw MCPError(message: "artifactId required") }
+                response = core.handle(method: "GET", target: "/v1/artifacts/\(queryValue(artifactID))?agent=\(queryValue(id))")
+            } else {
+                let runQuery = (arguments["runId"] as? String).map { "&runId=\(queryValue($0))" } ?? ""
+                response = core.handle(method: "GET", target: "/v1/artifacts?agent=\(queryValue(id))\(runQuery)")
+            }
+            guard response.status < 300 else { throw MCPError(message: response.body["error"] as? String ?? "artifact operation failed") }
+            return response.body["artifact"] ?? response.body["artifacts"] ?? NSNull()
         case "link_tasks":
             let action = arguments["action"] as? String ?? ""
             if action == "list" {
-                response = core.handle(method: "GET", target: "/v1/tasks?agent=\(queryValue(id))")
+                let runQuery = (arguments["runId"] as? String).map { "&runId=\(queryValue($0))" } ?? ""
+                response = core.handle(method: "GET", target: "/v1/tasks?agent=\(queryValue(id))\(runQuery)")
             } else if action == "create" {
                 var body = arguments; body["agent"] = id
                 response = core.handle(method: "POST", target: "/v1/tasks", body: body)
@@ -149,6 +179,8 @@ final class MCPServer {
                 var body: [String: Any] = ["agent": id]
                 if action == "claim" { body["assignee"] = id; body["status"] = "claimed" }
                 else { body["assignee"] = arguments["assignee"] ?? NSNull(); body["status"] = arguments["status"] ?? NSNull() }
+                if let runID = arguments["runId"] { body["runId"] = runID }
+                if let dependsOn = arguments["dependsOn"] { body["dependsOn"] = dependsOn }
                 if let note = arguments["note"] { body["note"] = note }
                 let encodedID = taskID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskID
                 response = core.handle(method: "POST", target: "/v1/tasks/\(encodedID)", body: body)

@@ -11,6 +11,8 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 swift build --package-path "$project_dir/native" -c release
+sh "$project_dir/scripts/test-collaboration.sh"
+node "$project_dir/tests/handoff-recovery-smoke.mjs" "$binary"
 AGENT_LINK_HOME="$state_dir" AGENT_LINK_SOCKET="$socket_path" "$binary" serve >"$state_dir/server.log" 2>&1 &
 server_pid=$!
 i=0

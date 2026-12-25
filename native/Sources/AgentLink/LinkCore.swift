@@ -8,11 +8,13 @@ struct APIResponse {
 final class LinkCore {
     private let store: SQLiteStore
     private let clock: () -> Int64
+    private let collaboration: Collaboration
     private let messageLimit = 8_000
 
     init(store: SQLiteStore, clock: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }) {
         self.store = store
         self.clock = clock
+        collaboration = Collaboration(store: store, clock: clock)
     }
 
     func handle(method: String, target: String, body: [String: Any] = [:]) -> APIResponse {
@@ -36,13 +38,29 @@ final class LinkCore {
             if method == "POST" && path == "/v1/ack" { return try acknowledge(body) }
             if method == "POST" && path == "/v1/retry" { return try retry(body) }
             if method == "GET" && path == "/v1/history" { return try history(agentID: query["agent"] ?? "") }
-            if method == "GET" && path == "/v1/tasks" { return try listTasks(agentID: query["agent"] ?? "") }
-            if method == "POST" && path == "/v1/tasks" { return try createTask(body) }
+            if method == "POST" && path == "/v1/runs" { return try collaboration.createRun(body) }
+            if method == "GET" && path == "/v1/runs" { return try collaboration.listRuns(agentID: query["agent"]) }
+            if method == "GET" && path.hasPrefix("/v1/runs/") {
+                let runID = String(path.dropFirst("/v1/runs/".count))
+                return try collaboration.getRun(runID, agentID: query["agent"])
+            }
+            if method == "POST" && path == "/v1/artifacts" { return try collaboration.createArtifact(body) }
+            if method == "GET" && path == "/v1/artifacts" { return try collaboration.listArtifacts(agentID: query["agent"], runID: query["runId"]) }
+            if method == "GET" && path.hasPrefix("/v1/artifacts/") {
+                let artifactID = String(path.dropFirst("/v1/artifacts/".count))
+                return try collaboration.getArtifact(artifactID, agentID: query["agent"])
+            }
+            if method == "GET" && path == "/v1/tasks" {
+                return try collaboration.listTasks(agentID: query["agent"], runID: query["runId"])
+            }
+            if method == "POST" && path == "/v1/tasks" { return try collaboration.createTask(body) }
             if method == "POST" && path.hasPrefix("/v1/tasks/") {
                 let taskID = String(path.dropFirst("/v1/tasks/".count))
-                return try updateTask(taskID: taskID, body: body)
+                return try collaboration.updateTask(taskID, body: body)
             }
             return .init(status: 404, body: ["error": "not found"])
+        } catch let error as CollaborationError {
+            return .init(status: error.status, body: ["error": error.message])
         } catch let error as StoreError {
             return .init(status: 400, body: ["error": error.message])
         } catch {
@@ -215,51 +233,6 @@ final class LinkCore {
         return .init(status: 200, body: ["messages": rows.map { messageObject($0, status: nil) }])
     }
 
-    private func createTask(_ body: [String: Any]) throws -> APIResponse {
-        guard let title = body["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .init(status: 400, body: ["error": "title required"]) }
-        guard let ownerID = body["agent"] as? String, let owner = try agent(ownerID) else { return .init(status: 404, body: ["error": "unknown agent"]) }
-        let assignee = body["assignee"] as? String
-        if let assignee, let target = try agent(assignee), target["workspace"] as? String != owner["workspace"] as? String {
-            return .init(status: 403, body: ["error": "assignee must be an agent in your workspace"])
-        } else if let assignee, try agent(assignee) == nil { return .init(status: 403, body: ["error": "assignee must be an agent in your workspace"]) }
-        let now = clock(), id = UUID().uuidString.lowercased()
-        let task: [String: Any] = ["id": id, "title": clean(title, max: 200), "description": clean(body["description"] as? String ?? "", max: 8_000), "created_by": ownerID, "assignee": assignee as Any? ?? NSNull(), "status": assignee == nil ? "open" : "claimed", "created": now, "updated": now, "workspace": owner["workspace"] ?? "default", "notes": [Any]()]
-        try store.execute("INSERT INTO tasks(id,title,description,created_by,assignee,status,created,updated,workspace) VALUES(?,?,?,?,?,?,?,?,?)", [id, task["title"] as? String, task["description"] as? String, ownerID, assignee, task["status"] as? String, now, now, owner["workspace"] as? String])
-        return .init(status: 201, body: ["task": task])
-    }
-
-    private func listTasks(agentID: String) throws -> APIResponse {
-        guard let owner = try agent(agentID), let workspace = owner["workspace"] as? String else { return .init(status: 404, body: ["error": "unknown agent"]) }
-        let rows = try store.rows("SELECT * FROM tasks WHERE workspace=? ORDER BY updated DESC", [workspace])
-        let tasks = try rows.map { row -> [String: Any] in
-            let notes = try store.rows("SELECT agent,text,created FROM task_notes WHERE task_id=? ORDER BY created", [row["id"]])
-            return taskObject(row, notes: notes)
-        }
-        return .init(status: 200, body: ["tasks": tasks])
-    }
-
-    private func updateTask(taskID: String, body: [String: Any]) throws -> APIResponse {
-        guard let ownerID = body["agent"] as? String, let owner = try agent(ownerID), let workspace = owner["workspace"] as? String else { return .init(status: 404, body: ["error": "unknown agent"]) }
-        let rows = try store.rows("SELECT * FROM tasks WHERE id=? AND workspace=?", [taskID, workspace])
-        guard let task = rows.first else { return .init(status: 404, body: ["error": "task not found in your workspace"]) }
-        let assignee: String? = body["assignee"] as? String ?? task["assignee"] as? String
-        if let requestedAssignee = body["assignee"] as? String {
-            guard let target = try agent(requestedAssignee), target["workspace"] as? String == workspace else { return .init(status: 403, body: ["error": "assignee must be an agent in your workspace"]) }
-        }
-        let statusValues = ["open", "claimed", "blocked", "done", "cancelled"]
-        let status = (body["status"] as? String).flatMap { statusValues.contains($0) ? $0 : nil } ?? task["status"] as? String ?? "open"
-        if body["status"] as? String == "claimed", let current = task["assignee"] as? String, current != assignee {
-            return .init(status: 409, body: ["error": "task already claimed by \(current)"])
-        }
-        try store.execute("UPDATE tasks SET assignee=?,status=?,updated=? WHERE id=? AND workspace=?", [assignee, status, clock(), taskID, workspace])
-        if let note = body["note"] as? String, !note.isEmpty {
-            try store.execute("INSERT INTO task_notes(task_id,agent,text,created) VALUES(?,?,?,?)", [taskID, ownerID, clean(note, max: 2_000), clock()])
-        }
-        let updated = try store.rows("SELECT * FROM tasks WHERE id=?", [taskID]).first ?? task
-        let notes = try store.rows("SELECT agent,text,created FROM task_notes WHERE task_id=? ORDER BY created", [taskID])
-        return .init(status: 200, body: ["task": taskObject(updated, notes: notes)])
-    }
-
     // Reply tracking is optional and independent of receipt/acknowledgement.
     private func requests(agentID:String) throws -> APIResponse {
         guard try agent(agentID) != nil else { return .init(status:404,body:["error":"unknown agent"]) }
@@ -399,10 +372,6 @@ final class LinkCore {
         result["acknowledged"] = row["acknowledged"] ?? NSNull()
         if let status { result["status"] = status }
         return result
-    }
-
-    private func taskObject(_ row: [String: Any], notes: [[String: Any]]) -> [String: Any] {
-        ["id": row["id"] ?? "", "title": row["title"] ?? "", "description": row["description"] ?? "", "created_by": row["created_by"] ?? "", "assignee": row["assignee"] ?? NSNull(), "status": row["status"] ?? "open", "created": row["created"] ?? 0, "updated": row["updated"] ?? 0, "workspace": row["workspace"] ?? "default", "notes": notes]
     }
 
     private func validID(_ value: String) -> Bool {

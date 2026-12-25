@@ -67,6 +67,7 @@ struct SQLiteStore {
         try ensureColumn("messages", "kind", "TEXT NOT NULL DEFAULT 'message'")
         try ensureColumn("messages", "request_id", "TEXT")
         try execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_idempotency_key ON messages(idempotency_key) WHERE idempotency_key IS NOT NULL")
+        try migrateCollaboration()
         }
     }
 
@@ -76,6 +77,37 @@ struct SQLiteStore {
         let columns = try rows("PRAGMA table_info(\(table))")
         guard !columns.contains(where: { $0["name"] as? String == column }) else { return }
         try execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition)")
+    }
+
+    private func migrateCollaboration() throws {
+        try execute("""
+        CREATE TABLE IF NOT EXISTS runs (
+          id TEXT PRIMARY KEY NOT NULL, workspace TEXT NOT NULL, objective TEXT NOT NULL,
+          created_by TEXT NOT NULL, created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS runs_workspace ON runs(workspace, created, id);
+        """)
+        // NULL keeps existing tasks independent of runs.
+        try ensureColumn("tasks", "run_id", "TEXT REFERENCES runs(id)")
+        try execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS tasks_run_membership ON tasks(workspace, run_id, id);
+        CREATE TABLE IF NOT EXISTS task_dependencies (
+          workspace TEXT NOT NULL, run_id TEXT NOT NULL,
+          task_id TEXT NOT NULL, prerequisite_id TEXT NOT NULL,
+          PRIMARY KEY (task_id, prerequisite_id),
+          CHECK (task_id <> prerequisite_id),
+          FOREIGN KEY (workspace, run_id, task_id) REFERENCES tasks(workspace, run_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (workspace, run_id, prerequisite_id) REFERENCES tasks(workspace, run_id, id) ON DELETE RESTRICT
+        );
+        CREATE INDEX IF NOT EXISTS task_dependencies_prerequisite ON task_dependencies(prerequisite_id);
+        CREATE TABLE IF NOT EXISTS artifacts (
+          id TEXT PRIMARY KEY NOT NULL, workspace TEXT NOT NULL, run_id TEXT,
+          created_by TEXT NOT NULL, kind TEXT NOT NULL, uri TEXT NOT NULL,
+          title TEXT NOT NULL, checksum TEXT, metadata_json TEXT NOT NULL DEFAULT '{}',
+          created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS artifacts_workspace_run ON artifacts(workspace, run_id, created);
+        """)
     }
 
     func execute(_ sql: String, _ values: [Any?] = []) throws {
@@ -126,9 +158,9 @@ struct SQLiteStore {
         return result
     }
 
-    func transaction<T>(_ body: () throws -> T) throws -> T {
+    func transaction<T>(immediate: Bool = true, _ body: () throws -> T) throws -> T {
         lock.lock(); defer { lock.unlock() }
-        try execute("BEGIN IMMEDIATE")
+        try execute(immediate ? "BEGIN IMMEDIATE" : "BEGIN")
         do { let value = try body(); try execute("COMMIT"); return value }
         catch { try? execute("ROLLBACK"); throw error }
     }

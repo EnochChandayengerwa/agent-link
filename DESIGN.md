@@ -48,7 +48,7 @@ Default state:
 
 The directory is mode `0700`; the socket, database, locks, and private logs use `0600`. SQLite uses WAL journaling, full synchronous writes, a busy timeout, and transactions for related updates. Schema migrations add fields in place under a transaction.
 
-Core tables hold agents, messages, optional tasks, and task notes. Integration tables track managed Herdr helpers, pane-depth hints, and Codex wake-up submissions. Old conversations remain intact after restarts or repairs.
+Core tables hold agents, messages, runs, tasks, task dependencies, task notes, and artifact references. Integration tables track managed Herdr helpers, pane-depth hints, and Codex wake-up submissions. Old conversations remain intact after restarts or repairs.
 
 HTTP endpoints are local to the Unix socket:
 
@@ -67,6 +67,8 @@ HTTP endpoints are local to the Unix socket:
 | `POST /v1/requests/cancel` | Sender cancellation |
 | `POST /v1/recover` | Bounded due reminders and stall reporting |
 | `GET/POST /v1/tasks`, `POST /v1/tasks/<id>` | Optional shared tasks |
+
+Runs are created with `POST /v1/runs` and inspected with `GET /v1/runs` or `GET /v1/runs/<id>`. Tasks may include `runId` and `dependsOn`; dependency edges are workspace- and run-scoped and cycles are rejected atomically. Artifact metadata is registered with `POST /v1/artifacts` and inspected with `GET /v1/artifacts` or `GET /v1/artifacts/<id>`. Artifact records reference project outputs; they do not grant file access or copy contents.
 
 Use absolute paths when overriding `AGENT_LINK_HOME` or `AGENT_LINK_SOCKET`. Service and adapters must select the same state directory. The default socket is derived from that directory.
 

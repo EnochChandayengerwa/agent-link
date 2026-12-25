@@ -40,7 +40,8 @@ Agent tools (functions, not shell commands):
   link_ack {id}                Mark handled after action/reply; idempotent
   link_history {}              Recent conversation
   link_requests {action?,id?}  list or cancel outgoing requests
-  link_tasks {action,...}      Optional list/create/claim/update/note
+  link_runs {action,...}       Durable collaborative run list/create/get
+  link_tasks {action,...}      Durable task graph list/create/claim/update/note
   link_spawn {name,role,...}    Pi/Codex collaborator in Herdr
   link_retire {id}             Close self or creator-owned managed collaborator
 
@@ -52,6 +53,7 @@ Pi presets: gemma/inkling. Codex uses account default/explicit model, low effort
 Distinct firstTask on a reused collaborator queues new work; identical retries are reused.
 Use link_reply for results; results do not need another reply. Exact retries are deduplicated.
 New send options: expectsReply, replyTimeoutSeconds, threadId, replyTo, contextRefs, taskId, idempotencyKey.
+Task options: runId and dependsOn attach work to a run and enforce dependency cycles.
 Two timed reminders maximum, then one stall report. A correlated reply is not proof of quality.
 Pi/Codex wake automatically. Claude/Copilot need an explicit inbox check.
 Normal harness permissions remain. Roles are labels, not identities or hidden shared context.

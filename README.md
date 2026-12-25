@@ -60,6 +60,8 @@ Pass a meaningful `context` and an actionable `firstTask`. Link queues that firs
 
 Replies and updates do not need another reply. Exact repeated replies are reused. Unanswered requests receive at most two timed reminders and one stall report. Pi can request up to two corrective turns for unfinished requests or failed Link actions; model judgment still determines the quality of the work.
 
+Collaborative runs and artifacts are available through `link_runs`, `link_tasks`, and `link_artifacts`. A run has an objective; tasks can attach to it with `runId` and depend on other tasks with `dependsOn`. Artifacts are durable metadata records pointing to files, reports, diffs, or other project outputs, so agents can exchange stable references without copying large contents into messages.
+
 In Pi, type `/link` for help. Shortcuts such as `/link peers`, `/link reply ID RESULT`, and `/link ask AGENT REQUEST` run directly without a model turn.
 
 See the [cheat sheet](CHEATSHEET.md) for all commands and examples. `agent-link cheatsheet` prints an offline reference.

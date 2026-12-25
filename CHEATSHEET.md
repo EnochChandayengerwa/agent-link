@@ -58,7 +58,9 @@ These are functions exposed to the model, **not shell commands**. MCP clients ma
 | `link_ack` | `{id}` | Mark handled after acting and replying when required |
 | `link_history` | `{}` | Recent sent/received messages |
 | `link_requests` | `{action?:"list"|"cancel", id?}` | Inspect or cancel outgoing requests |
-| `link_tasks` | `{action, ...}` | Optional shared task records |
+| `link_runs` | `{action, ...}` | Create/list/get durable collaborative runs |
+| `link_artifacts` | `{action, ...}` | Register/list/get stable artifact references |
+| `link_tasks` | `{action, ...}` | Durable task records and dependency graph |
 | `link_spawn` | `{name, role, ...}` | Create/reuse a Pi or Codex collaborator in Herdr |
 | `link_retire` | `{id}` | Close a managed collaborator owned by you, or yourself |
 
@@ -90,6 +92,8 @@ Actions: `list`, `create`, `claim`, `update`, `note`. Examples:
 link_tasks {action:"create",title:"Compare packaging"}
 link_tasks {action:"claim",taskId:"…"}
 link_tasks {action:"update",taskId:"…",status:"done",note:"Saved comparison"}
+link_runs {action:"create",objective:"Design the next collaboration layer"}
+link_artifacts {action:"register",kind:"report",uri:"artifact://reports/design.md",runId:"…"}
 ```
 
 Statuses: `open`, `claimed`, `blocked`, `done`, `cancelled`. Task records alone do not notify anyone; send a handoff too.
